@@ -475,7 +475,7 @@ class POSScraper(BaseScraper):
         logger.info("Sales import started run_id=%s month=%02d year=%d concurrency=%d", run_id, month, year, max_concurrency)
         
         month_full_text = date(year, month, 1).strftime('%B')
-        branches = self.tran_repo.execute_custom_query(query='SELECT * from shopinfo WHERE branchkey <> "0"', to_df=True).to_dict(orient='index')
+        branches = self.tran_repo.execute_custom_query(query='SELECT * from shopinfo WHERE branchkey <> "1"', to_df=True).to_dict(orient='index')
         
         #ดึงข้อมูลยอดขายทั้งหมดของเดือนนั้นๆ เพื่อดูว่าขาดวันไหนแล้วอัพเดตจนถึงวันปัจจุบัน
         df = self.tran_repo.get_sales_by_month(month, year)
