@@ -1,0 +1,40 @@
+# Version control and local editor files
+.git
+.gitignore
+.idea
+.vscode
+
+# Local environment and secrets
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Python environments and generated files
+.venv
+venv
+env
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+build
+dist
+
+# Test and analysis output
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+.coverage.*
+htmlcov
+tests
+**/tests
+
+# Runtime output
+**/*.log
+logs
+
+# Operating system files
+**/.DS_Store
+**/Thumbs.db
+**/Desktop.ini

@@ -1,0 +1,166 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../../api/client'
+import type {
+  CostResult,
+  DraftInput,
+  Page,
+  Recipe,
+  RecipeDetail,
+  RecipeImportResult,
+  RecipeSummary,
+  RecipeType,
+  RecipeVersion,
+} from '../../api/types'
+
+export interface RecipeListFilter {
+  q?: string
+  recipe_type?: RecipeType
+  branch_key?: string | null
+  active?: boolean
+  page: number
+  page_size: number
+}
+
+export interface CreateRecipeInput {
+  recipe_code: string
+  recipe_type: RecipeType
+  branch_key: string | null
+  output_material_code: string | null
+}
+
+export const recipeKeys = {
+  all: ['recipes'] as const,
+  list: (filter: RecipeListFilter) => ['recipes', 'list', filter] as const,
+  detail: (id: number) => ['recipes', 'detail', id] as const,
+  version: (id: number) => ['recipe-versions', id] as const,
+  cost: (id: number, date: string, branch: string | null) => ['recipes', 'cost', id, date, branch] as const,
+}
+
+export function useRecipes(filter: RecipeListFilter) {
+  return useQuery({
+    queryKey: recipeKeys.list(filter),
+    queryFn: () =>
+      api.get<Page<RecipeSummary>>('/api/v1/recipes', {
+        ...filter,
+        // "branch_key=" (empty) means standard recipes only; omit the param for all.
+        branch_key: filter.branch_key === undefined ? undefined : (filter.branch_key ?? ''),
+      }),
+  })
+}
+
+export function useRecipe(id: number, enabled = true) {
+  return useQuery({
+    queryKey: recipeKeys.detail(id),
+    queryFn: () => api.get<RecipeDetail>(`/api/v1/recipes/${id}`),
+    enabled: enabled && id > 0,
+  })
+}
+
+export function useRecipeVersion(id: number) {
+  return useQuery({
+    queryKey: recipeKeys.version(id),
+    queryFn: () => api.get<RecipeVersion>(`/api/v1/recipe-versions/${id}`),
+  })
+}
+
+export function useRecipeCost(id: number, date: string, branch: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: recipeKeys.cost(id, date, branch),
+    queryFn: () => api.get<CostResult>(`/api/v1/recipes/${id}/cost`, { date, branch: branch ?? undefined }),
+    enabled,
+    retry: false,
+  })
+}
+
+function useInvalidateRecipes() {
+  const client = useQueryClient()
+  return () =>
+    Promise.all([
+      client.invalidateQueries({ queryKey: recipeKeys.all }),
+      client.invalidateQueries({ queryKey: ['recipe-versions'] }),
+    ])
+}
+
+export function useCreateRecipe() {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (input: CreateRecipeInput) => api.post<Recipe>('/api/v1/recipes', input),
+    onSuccess: invalidate,
+  })
+}
+
+export function useCreateDraft(recipeId: number) {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (input: DraftInput) => api.post<RecipeVersion>(`/api/v1/recipes/${recipeId}/versions`, input),
+    onSuccess: invalidate,
+  })
+}
+
+export function useUpdateDraft(versionId: number) {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (input: DraftInput & { lock_version: number }) =>
+      api.put<RecipeVersion>(`/api/v1/recipe-versions/${versionId}`, input),
+    onSuccess: invalidate,
+  })
+}
+
+export function useCopyVersion() {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (versionId: number) => api.post<RecipeVersion>(`/api/v1/recipe-versions/${versionId}/copy`),
+    onSuccess: invalidate,
+  })
+}
+
+export function usePublishVersion() {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (input: { versionId: number; effective_from: string; lock_version: number }) =>
+      api.post<RecipeVersion>(`/api/v1/recipe-versions/${input.versionId}/publish`, {
+        effective_from: input.effective_from,
+        lock_version: input.lock_version,
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useDiscardVersion() {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (input: { versionId: number; reason: string; lock_version: number }) =>
+      api.post<RecipeVersion>(`/api/v1/recipe-versions/${input.versionId}/discard`, {
+        reason: input.reason,
+        lock_version: input.lock_version,
+      }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useCostPreview(versionId: number) {
+  return useMutation({
+    mutationFn: (input: DraftInput & { cost_date: string; branch_key: string | null }) =>
+      api.post<CostResult>(`/api/v1/recipe-versions/${versionId}/cost-preview`, input),
+  })
+}
+
+export function useDownloadImportTemplate() {
+  return useMutation({
+    mutationFn: () => api.download('/api/v1/recipe-imports/template.xlsx', 'recipe_import_template.xlsx'),
+  })
+}
+
+export function useImportPreview() {
+  return useMutation({
+    mutationFn: (file: File) => api.upload<RecipeImportResult>('/api/v1/recipe-imports/preview', file),
+  })
+}
+
+export function useImportCommit() {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (file: File) => api.upload<RecipeImportResult>('/api/v1/recipe-imports/commit', file),
+    onSuccess: invalidate,
+  })
+}

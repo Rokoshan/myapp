@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>รายงานจัดส่งรายสัปดาห์</title>
+  <style>
+    :root { color-scheme: light; font-family: Tahoma, Arial, sans-serif; color: #172b3a; background: #f3f6f8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 20px; }
+    main { max-width: 1440px; margin: auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    h2 { font-size: 16px; margin: 20px 0 8px; }
+    .muted { color: #536675; font-size: 12px; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; margin: 16px 0; background: white; border: 1px solid #d5dee5; border-radius: 8px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    input, select, button { font: inherit; border: 1px solid #aabac7; border-radius: 4px; padding: 8px; min-height: 36px; }
+    input[type=number] { width: 96px; }
+    button { cursor: pointer; background: #174b65; color: white; }
+    button:disabled { cursor: not-allowed; opacity: .5; }
+    #status { min-height: 20px; font-size: 13px; }
+    #status.error { color: #a01919; }
+    .table-wrap { overflow-x: auto; background: white; border: 1px solid #d5dee5; }
+    table { border-collapse: collapse; width: 100%; font-size: 11px; }
+    th, td { border: 1px solid #d5dee5; padding: 5px 6px; vertical-align: top; }
+    th { background: #eaf1f5; font-weight: bold; }
+    .branch { text-align: left; }
+    .code { width: 12%; text-align: left; white-space: nowrap; }
+    .product { width: 22%; text-align: left; }
+    .unit { width: 6%; text-align: center; white-space: nowrap; }
+    .day { width: 10%; white-space: nowrap; }
+    #branches { font-size: 12px; }
+    #branches .branch { width: 14%; vertical-align: middle; }
+    #branches .code { width: 10%; }
+    #branches .product { width: 20%; }
+    #branches .day { width: 8.333%; }
+    #branches tbody .product { background: transparent; font-weight: normal; }
+    #branches tbody:nth-of-type(even) { background: #f5f8fa; }
+    #branches tbody + tbody tr:first-child > * { border-top: 2px solid #aabac7; }
+    #branches td.number { color: #70808c; }
+    #branches td.has-delivery {
+      background: #ffdcb5; color: #8a3b0f; font-weight: 700;
+      -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    }
+    .empty { color: #70808c; text-align: center; }
+    .number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #report[hidden] { display: none; }
+    @page { size: A4 landscape; margin: 10mm; }
+    @media print {
+      :root { background: white; color: black; }
+      body { padding: 0; }
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      th, td { border-color: #9fb3c2; }
+      th, #branches tbody .branch { background: #c9dbe7; }
+      #branches tbody:nth-of-type(even) { background: #e3edf3; }
+      #branches tbody + tbody tr:first-child > * { border-top: 2px solid #5f7f96; }
+      #branches td.has-delivery { background: #ffc58f; color: #7a2e00; }
+      .toolbar, #status, .instructions { display: none; }
+      h1 { font-size: 16px; }
+      h2 { font-size: 13px; break-after: avoid; }
+      table { font-size: 9px; }
+      #branches { font-size: 9px; }
+      th, td { padding: 3px; }
+      .table-wrap { overflow: visible; border: 0; }
+      thead { display: table-header-group; }
+      tr { break-inside: avoid; }
+      #branches tbody { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>รายงานจัดส่งรายสัปดาห์</h1>
+  <div class="muted">อ้างอิงวันที่จัดส่ง · จันทร์–เสาร์ · ทุกสาขา</div>
+  <form id="filters" class="toolbar">
+    <label>ปี ค.ศ.<input id="year" type="number" min="1" max="9998" required></label>
+    <label>เดือน<select id="month" aria-label="เดือน"></select></label>
+    <label>สัปดาห์จัดส่ง<select id="week" aria-label="สัปดาห์จัดส่ง"></select></label>
+    <label>API key<input id="key" type="password" autocomplete="off" required placeholder="SALES_API_KEY"></label>
+    <button id="load" type="submit">แสดงรายงาน</button>
+    <button id="pdf" type="button" disabled>ดาวน์โหลด PDF</button>
+  </form>
+  <p class="instructions muted">สัปดาห์ 1 คือสัปดาห์ที่มีวันที่ 1 ของเดือน เช่น December - 1: 30/11/2569–5/12/2569<br>
+    API key ใช้สำหรับโหลดข้อมูล ไม่บันทึกในเบราว์เซอร์หรือ URL · PDF สร้างจาก server พร้อมสีตาราง</p>
+  <div id="status" role="status" aria-live="polite">เลือกช่วงวันที่และใส่ API key เพื่อแสดงรายงาน</div>
+  <section id="report" hidden>
+    <h2 id="period"></h2>
+    <p id="overview" class="muted"></p>
+    <h2>รายการจัดส่งแยกสาขา</h2>
+    <p class="muted">หนึ่งแถวต่อสินค้า · ช่องสีส้มและตัวเลขหนาคือรายการที่มีจัดส่ง · — หมายถึงไม่มีรายการจัดส่ง</p>
+    <div class="table-wrap"><table id="branches"><thead></thead><tbody></tbody></table></div>
+    <h2>ยอดรวมจัดส่งรายวัน (ทุกสาขา)</h2>
+    <div class="table-wrap"><table id="totals"><thead></thead><tbody></tbody></table></div>
+    <p class="muted">รวมสินค้าตามรหัสและหน่วยนับ โดยไม่รวมต่างหน่วยเข้าด้วยกัน · — หมายถึงไม่มีรายการจัดส่ง</p>
+  </section>
+</main>
+<script>
+  "use strict";
+  const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const weekdays = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์"];
+  const byId = id => document.getElementById(id);
+  const year = byId("year"), month = byId("month"), week = byId("week");
+  const status = byId("status"), report = byId("report"), pdf = byId("pdf");
+  let pending = null;
+  function utcDate(y, m, d) {
+    const value = new Date(0);
+    value.setUTCFullYear(y, m, d);
+    value.setUTCHours(0, 0, 0, 0);
+    return value;
+  }
+  function thaiDate(value) {
+    const d = typeof value === "string" ? new Date(value + "T00:00:00Z") : value;
+    return `${d.getUTCDate()}/${d.getUTCMonth() + 1}/${d.getUTCFullYear() + 543}`;
+  }
+  function setStatus(text, error = false) {
+    status.textContent = text;
+    status.classList.toggle("error", error);
+  }
+  function invalidate() {
+    if (pending) pending.abort();
+    report.hidden = true;
+    pdf.disabled = true;
+    setStatus("กดแสดงรายงานเพื่อโหลดข้อมูลตามช่วงวันที่ที่เลือก");
+  }
+  function updateWeeks() {
+    week.replaceChildren();
+    if (!year.checkValidity()) return;
+    const y = Number(year.value), m = Number(month.value) - 1;
+    const first = utcDate(y, m, 1);
+    const start = utcDate(y, m, 1 - (first.getUTCDay() + 6) % 7);
+    const last = utcDate(y, m + 1, 0);
+    for (let n = 1, day = new Date(start); day <= last; n++, day.setUTCDate(day.getUTCDate() + 7)) {
+      const end = new Date(day);
+      end.setUTCDate(end.getUTCDate() + 5);
+      week.add(new Option(`${months[m]} - ${n} (${thaiDate(day)}–${thaiDate(end)})`, String(n)));
+    }
+  }
+  function cell(row, text, tag = "td", className = "") {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.className = className;
+    if (tag === "th") el.scope = row.parentElement.tagName === "THEAD" ? "col" : "row";
+    row.append(el);
+    return el;
+  }
+  function amount(value) {
+    // Format decimal strings without converting quantities to floating point.
+    const [whole, fraction = ""] = String(value).split(".");
+    const decimal = fraction.replace(/0+$/, "");
+    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (decimal ? "." + decimal : "");
+  }
+  function nonzero(value) { return /[1-9]/.test(String(value)); }
+  function itemCells(row, item) {
+    cell(row, item.material_code, "td", "code");
+    cell(row, item.material_name, "th", "product");
+    cell(row, item.material_unit, "td", "unit");
+  }
+  function render(data) {
+    byId("period").textContent = `${months[data.month - 1]} - ${data.week} · ${thaiDate(data.days[0])}–${thaiDate(data.days[5])}`;
+    const active = data.branches.filter(branch => branch.items.some(item => item.quantities.some(nonzero))).length;
+    byId("overview").textContent = `${data.branches.length} สาขา · มีจัดส่ง ${active} สาขา · ${data.totals.length} รายการสินค้า/หน่วยนับ`;
+    const branchTable = byId("branches"), totalsTable = byId("totals");
+    for (const table of [branchTable, totalsTable]) {
+      table.tHead.replaceChildren();
+      Array.from(table.tBodies).forEach(body => body.remove());
+      if (table === totalsTable) table.createTBody();
+      const header = table.tHead.insertRow();
+      if (table === branchTable) cell(header, "สาขา", "th", "branch");
+      cell(header, "Code", "th", "code");
+      cell(header, "สินค้า", "th", "product");
+      cell(header, "หน่วย", "th", "unit");
+      data.days.forEach((day, i) => {
+        const th = cell(header, weekdays[i], "th", "day");
+        th.append(document.createElement("br"), thaiDate(day));
+      });
+    }
+    for (const branch of data.branches) {
+      const body = branchTable.createTBody();
+      const items = branch.items.filter(item => item.quantities.some(nonzero));
+      if (!items.length) {
+        const row = body.insertRow();
+        cell(row, branch.branch, "th", "branch").scope = "rowgroup";
+        cell(row, "ไม่มีรายการจัดส่ง", "td", "empty").colSpan = 9;
+        continue;
+      }
+      items.forEach((item, index) => {
+        const row = body.insertRow();
+        if (index === 0) {
+          const name = cell(row, branch.branch, "th", "branch");
+          name.rowSpan = items.length;
+          name.scope = "rowgroup";
+        }
+        itemCells(row, item);
+        item.quantities.forEach(qty => {
+          const hasDelivery = nonzero(qty);
+          cell(row, hasDelivery ? amount(qty) : "—", "td", hasDelivery ? "number has-delivery" : "number");
+        });
+      });
+    }
+    for (const item of data.totals) {
+      const row = totalsTable.tBodies[0].insertRow();
+      itemCells(row, item);
+      item.quantities.forEach(qty => cell(row, nonzero(qty) ? amount(qty) : "—", "td", "number"));
+    }
+    if (!data.totals.length) {
+      const row = totalsTable.tBodies[0].insertRow();
+      cell(row, "ไม่พบรายการจัดส่งในช่วงวันที่นี้", "td", "empty").colSpan = 9;
+    }
+    report.hidden = false;
+    pdf.disabled = false;
+    document.title = `Weekly Orders ${data.year}-${data.month} Week ${data.week}`;
+  }
+  months.forEach((name, i) => month.add(new Option(name, String(i + 1))));
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const part = type => Number(today.find(p => p.type === type).value);
+  year.value = part("year");
+  month.value = part("month");
+  updateWeeks();
+  const first = utcDate(part("year"), part("month") - 1, 1);
+  week.value = String(Math.floor((part("day") - 1 + (first.getUTCDay() + 6) % 7) / 7) + 1);
+  year.addEventListener("input", () => { invalidate(); updateWeeks(); });
+  month.addEventListener("change", () => { invalidate(); updateWeeks(); });
+  week.addEventListener("change", invalidate);
+  byId("filters").addEventListener("submit", async event => {
+    event.preventDefault();
+    invalidate();
+    const controller = new AbortController();
+    pending = controller;
+    setStatus("กำลังโหลดรายงาน…");
+    const params = new URLSearchParams({ year: year.value, month: month.value, week: week.value });
+    try {
+      const response = await fetch(`/api/v1/weekly-orders/report?${params}`, {
+        headers: { "X-API-Key": byId("key").value },
+        cache: "no-store",
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        if (response.status === 401) throw new Error("API key ไม่ถูกต้อง");
+        if (response.status === 422) throw new Error("ช่วงวันที่ไม่ถูกต้อง กรุณาเลือกใหม่");
+        throw new Error(`โหลดรายงานไม่สำเร็จ (HTTP ${response.status}) กรุณาลองอีกครั้ง`);
+      }
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      render(data);
+      setStatus("โหลดรายงานแล้ว · กดดาวน์โหลด PDF ได้");
+    } catch (error) {
+      if (error.name !== "AbortError") setStatus(error.message, true);
+    } finally {
+      if (pending === controller) pending = null;
+    }
+  });
+  pdf.addEventListener("click", async () => {
+    if (pdf.disabled) return;
+    pdf.disabled = true;
+    setStatus("กำลังสร้าง PDF…");
+    const params = new URLSearchParams({ year: year.value, month: month.value, week: week.value });
+    try {
+      const response = await fetch(`/api/v1/weekly-orders/report.pdf?${params}`, {
+        headers: { "X-API-Key": byId("key").value },
+        cache: "no-store"
+      });
+      if (!response.ok) {
+        if (response.status === 401) throw new Error("API key ไม่ถูกต้อง");
+        throw new Error(`สร้าง PDF ไม่สำเร็จ (HTTP ${response.status}) กรุณาลองอีกครั้ง`);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `weekly-orders-${year.value}-${month.value.padStart(2, "0")}-week${week.value}.pdf`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setStatus("ดาวน์โหลด PDF แล้ว");
+    } catch (error) {
+      setStatus(error.message, true);
+    } finally {
+      pdf.disabled = report.hidden;
+    }
+  });
+  window.renderReport = render;
+</script>
+</body>
+</html>

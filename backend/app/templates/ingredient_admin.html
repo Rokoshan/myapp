@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>จัดการวัตถุดิบและราคา</title>
+  <style>
+    :root { color-scheme: light; font-family: Tahoma, Arial, sans-serif; color: #172b3a; background: #f3f6f8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 20px; }
+    main { max-width: 980px; margin: auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    h2 { font-size: 16px; margin: 18px 0 8px; }
+    .muted { color: #536675; font-size: 12px; }
+    .panel { padding: 14px; margin: 14px 0; background: white; border: 1px solid #d5dee5; border-radius: 8px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    label.check { flex-direction: row; align-items: center; }
+    input, select, button { font: inherit; border: 1px solid #aabac7; border-radius: 4px; padding: 7px; min-height: 34px; }
+    button { cursor: pointer; background: #174b65; color: white; }
+    button.secondary { background: white; color: #174b65; }
+    button:disabled { cursor: not-allowed; opacity: .5; }
+    .tabs { display: flex; gap: 6px; }
+    .tabs button[aria-selected=false] { background: white; color: #174b65; }
+    .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th, td { border: 1px solid #d5dee5; padding: 5px; text-align: left; }
+    th { background: #eaf1f5; }
+    td input { width: 100%; }
+    .status { min-height: 20px; font-size: 13px; margin-top: 10px; white-space: pre-line; }
+    .status.error { color: #a01919; }
+    .status.ok { color: #1d6b2f; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>จัดการวัตถุดิบและราคา</h1>
+  <div class="muted">บันทึกลง MongoDB (ingredients / ingredient_prices) · ราคาที่บันทึกที่นี่เป็นแหล่ง manual และวันที่เดียวกันจะถูกแทนที่</div>
+
+  <div class="panel row">
+    <label>API key<input id="key" type="password" autocomplete="off" placeholder="INGREDIENT_ADMIN_API_KEY" required></label>
+    <button id="connect" type="button">เชื่อมต่อ</button>
+    <span class="muted">ไม่บันทึก key ในเบราว์เซอร์หรือ URL</span>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-new" aria-selected="true" aria-controls="new-form">1. เพิ่มสินค้าใหม่ + ราคา</button>
+    <button type="button" role="tab" id="tab-price" aria-selected="false" aria-controls="price-form">2. เพิ่มราคาสินค้าที่มีอยู่</button>
+    <button type="button" role="tab" id="tab-excel" aria-selected="false" aria-controls="excel-form">3. นำเข้าราคา Excel</button>
+    <button type="button" role="tab" id="tab-unit" aria-selected="false" aria-controls="unit-form">4. หน่วยสินค้า (เพิ่ม/แก้ไข/ลบ)</button>
+  </div>
+
+  <form id="new-form" class="panel" role="tabpanel">
+    <h2>ข้อมูลสินค้า</h2>
+    <div class="grid">
+      <label>รหัสสินค้า *<input name="code" required maxlength="50"></label>
+      <label>ชื่อสินค้า *<input name="name" required maxlength="200"></label>
+      <label>หน่วยฐาน (baseUnit) *<input name="base_unit" required maxlength="50" list="unit-options"></label>
+      <label>category<input name="category" list="category-options" maxlength="200"></label>
+      <label>costType<input name="cost_type" list="costType-options" maxlength="200"></label>
+      <label>accountingCategory<input name="accounting_category" list="accountingCategory-options" maxlength="200"></label>
+      <label>materialGroup<input name="material_group" list="materialGroup-options" maxlength="200"></label>
+      <label>defaultYieldFactor (0–1)<input name="default_yield_factor" type="number" step="any" min="0" max="1"></label>
+      <label class="check"><input name="active" type="checkbox" checked> ใช้งาน (active)</label>
+    </div>
+    <h2>หน่วย</h2>
+    <p class="muted">หน่วยฐานถูกเพิ่มให้อัตโนมัติ (factor = 1) · factorToBase = จำนวนหน่วยฐานต่อ 1 หน่วยนี้ เช่น ลัง = 24 ขวด</p>
+    <table><thead><tr><th>รหัสหน่วย</th><th>ชื่อหน่วย</th><th>factorToBase</th><th></th></tr></thead><tbody id="units"></tbody></table>
+    <p><button type="button" class="secondary" id="add-unit">+ เพิ่มหน่วย</button></p>
+    <h2>ราคาแรก</h2>
+    <div class="grid">
+      <label>ราคา (บาท, ไม่รวม VAT) *<input name="amount" type="number" step="any" min="0" required></label>
+      <label>ต่อจำนวน *<input name="quantity" type="number" step="any" min="0" value="1" required></label>
+      <label>หน่วยของราคา *<select name="unit_code" id="new-price-unit" required></select></label>
+      <label>วันที่มีผล *<input name="effective_date" type="date" required></label>
+      <label>หมายเหตุ<input name="note" maxlength="500"></label>
+    </div>
+    <p><button type="submit">บันทึกสินค้าและราคา</button></p>
+    <div class="status" role="status" aria-live="polite"></div>
+  </form>
+
+  <form id="price-form" class="panel" role="tabpanel" hidden>
+    <div class="row">
+      <label>รหัสสินค้า *<input name="ingredient_code" required maxlength="50"></label>
+      <button type="button" class="secondary" id="lookup">ค้นหา</button>
+    </div>
+    <div id="ingredient-info" class="muted" style="margin-top:8px"></div>
+    <div class="grid" style="margin-top:10px">
+      <label>ราคา (บาท, ไม่รวม VAT) *<input name="amount" type="number" step="any" min="0" required></label>
+      <label>ต่อจำนวน *<input name="quantity" type="number" step="any" min="0" value="1" required></label>
+      <label>หน่วยของราคา *<select name="unit_code" id="price-unit" required></select></label>
+      <label>วันที่มีผล *<input name="effective_date" type="date" required></label>
+      <label>หมายเหตุ<input name="note" maxlength="500"></label>
+    </div>
+    <p><button type="submit" id="save-price" disabled>บันทึกราคา</button></p>
+    <div class="status" role="status" aria-live="polite"></div>
+  </form>
+
+  <form id="excel-form" class="panel" role="tabpanel" hidden>
+    <h2>นำเข้าราคาจาก Excel</h2>
+    <p class="muted">ใช้ worksheet แรก หัวตาราง: material_code, material_name, price, unit, active_date<br>
+      ราคาเป็นบาทต่อ 1 หน่วย ไม่รวม VAT · unit เป็นรหัสหน่วยของสินค้า · material_name เป็นชื่ออ้างอิง ไม่แก้ชื่อสินค้า<br>
+      วันที่ใช้ ค.ศ. เป็นวันที่ Excel หรือ YYYY-MM-DD / DD-MM-YYYY · รหัสสินค้าต้องเป็นข้อความ<br>
+      ตรวจทุกแถวก่อนบันทึก หากมีแถวผิดจะไม่บันทึกทั้งไฟล์ · รหัส/วันที่ซ้ำใช้แถวสุดท้าย<br>
+      แทนที่ราคา manual วันที่เดียวกัน และคำนวณราคาเอกสารใหม่ทุกประเภท รวมถึงแถวที่มีราคาแล้ว<br>
+      รองรับ .xlsx ไม่เกิน 5 MB / 5,000 แถว ไม่รองรับสูตร Excel</p>
+    <p><button type="button" class="secondary" id="download-template">ดาวน์โหลด Template</button></p>
+    <label>ไฟล์ Excel<input name="file" type="file" accept=".xlsx" required></label>
+    <p><button type="submit" id="import-excel">นำเข้าและอัปเดตราคาเอกสาร</button></p>
+    <div class="status" role="status" aria-live="polite"></div>
+  </form>
+
+  <form id="unit-form" class="panel" role="tabpanel" hidden>
+    <div class="row">
+      <label>รหัสสินค้า *<input name="ingredient_code" required maxlength="50"></label>
+      <button type="button" class="secondary" id="unit-lookup">ค้นหา</button>
+    </div>
+    <div id="unit-info" class="muted" style="margin-top:8px"></div>
+    <h2>หน่วยเดิม</h2>
+    <p class="muted">แก้ได้เฉพาะชื่อหน่วยและ factorToBase (รหัสหน่วยผิด ให้ลบแล้วเพิ่มใหม่) · หน่วยฐาน factor = 1 เสมอ และลบไม่ได้<br>
+      แก้แล้ว: ราคาที่บันทึกด้วยหน่วยนี้จะคำนวณ baseQuantity ใหม่ และคิดราคาใหม่ทับราคาเดิม
+      เฉพาะเอกสารที่ใช้หน่วยนี้ (รวมราคาจาก POS)<br>
+      ลบ: ทำไม่ได้ถ้ามีราคาที่บันทึกด้วยหน่วยนี้ · เอกสารหน่วยนี้จะถูกล้างราคาเป็น 0 และแจ้งใน email ว่าไม่พบหน่วย</p>
+    <table><thead><tr><th>รหัสหน่วย</th><th>ชื่อหน่วย</th><th>factorToBase</th><th></th></tr></thead><tbody id="unit-rows"></tbody></table>
+    <h2>เพิ่มหน่วยใหม่</h2>
+    <p class="muted">factorToBase = จำนวนหน่วยฐานต่อ 1 หน่วยนี้ ·
+      หลังบันทึก ระบบคิดราคาเอกสารที่ยังไม่มีราคา (material_cost = 0) ของสินค้านี้ที่ใช้หน่วยใหม่ แถวที่มีราคาแล้วไม่เปลี่ยน</p>
+    <div class="grid">
+      <label>รหัสหน่วย *<input name="code" required maxlength="50" list="unit-options"></label>
+      <label>ชื่อหน่วย<input name="name" maxlength="200" placeholder="ว่าง = ใช้รหัสหน่วย"></label>
+      <label>factorToBase *<input name="factor_to_base" type="number" step="any" min="0" required></label>
+    </div>
+    <p><button type="submit" id="save-unit" disabled>บันทึกหน่วย</button></p>
+    <div class="status" role="status" aria-live="polite"></div>
+  </form>
+
+  <datalist id="unit-options"></datalist>
+  <datalist id="category-options"></datalist>
+  <datalist id="costType-options"></datalist>
+  <datalist id="accountingCategory-options"></datalist>
+  <datalist id="materialGroup-options"></datalist>
+</main>
+<script>
+  "use strict";
+  const byId = id => document.getElementById(id);
+  const key = byId("key");
+  const newForm = byId("new-form"), priceForm = byId("price-form"), excelForm = byId("excel-form"), unitForm = byId("unit-form");
+  const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  newForm.effective_date.value = priceForm.effective_date.value = today;
+
+  function setStatus(form, text, kind = "") {
+    const el = form.querySelector(".status");
+    el.textContent = text;
+    el.className = "status " + kind;
+  }
+  async function api(path, options = {}) {
+    if (!key.value) throw new Error("กรุณาใส่ API key");
+    const response = await fetch(path, {
+      ...options,
+      headers: { "X-API-Key": key.value,
+        ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+        ...(options.headers || {}) },
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = Array.isArray(body.detail)
+        ? body.detail.map(d => `${(d.loc || []).slice(1).join(".")}: ${d.msg}`).join("\n")
+        : body.detail || response.statusText;
+      throw new Error(`${response.status}: ${detail}` +
+        (body.saved !== undefined ? `\nบันทึกไปแล้ว ${body.saved} รายการ` +
+          body.results.map(r => `\n${r.material_code} ${r.active_date}` + repriceText(r.reprice)).join("") : ""));
+    }
+    return { status: response.status, body };
+  }
+  function fill(select, values, selected) {
+    select.replaceChildren(...values.map(v => new Option(v, v, false, v === selected)));
+  }
+  function optional(value) { return value.trim() === "" ? null : value.trim(); }
+  function repriceText(r) {
+    if (!r) return "";
+    if (r.error) return `\n⚠ บันทึกแล้ว แต่คำนวณราคาเอกสารไม่สำเร็จ: ${r.error}`;
+    if (!r.start_date) return "\nไม่พบเอกสารที่ต้องคำนวณราคา";
+    const range = r.end_date ? `${r.start_date} ถึง ${r.end_date}` : `ตั้งแต่ ${r.start_date}`;
+    let text = `\nคำนวณราคาเอกสาร ${range}: พบ ${r.checked} แถว ราคาเปลี่ยน ${r.updated} แถว`;
+    for (const i of r.issues) {
+      text += `\n⚠ ${i.reason} หน่วย "${i.material_unit}" ${i.rows} แถว (${i.documents.join(", ")}) ${i.detail}`;
+    }
+    return text;
+  }
+  function repriceKind(r) { return r && (r.error || r.issues.length) ? "error" : "ok"; }
+
+  byId("connect").addEventListener("click", async () => {
+    try {
+      const { body } = await api("/api/v1/ingredient-options");
+      for (const [field, values] of Object.entries(body)) {
+        if (field === "baseUnit") continue;
+        const list = byId((field === "units" ? "unit" : field) + "-options");
+        list.replaceChildren(...values.map(v => new Option(v)));
+      }
+      setStatus(newForm, "เชื่อมต่อแล้ว", "ok");
+    } catch (error) { setStatus(newForm, error.message, "error"); }
+  });
+
+  const panels = [[byId("tab-new"), newForm], [byId("tab-price"), priceForm], [byId("tab-excel"), excelForm], [byId("tab-unit"), unitForm]];
+  for (const [tab, panel] of panels) {
+    tab.addEventListener("click", () => {
+      for (const t of document.querySelectorAll("[role=tab]")) t.setAttribute("aria-selected", String(t === tab));
+      for (const [, p] of panels) p.hidden = p !== panel;
+    });
+  }
+
+  byId("download-template").addEventListener("click", async () => {
+    try {
+      if (!key.value) throw new Error("กรุณาใส่ API key");
+      const response = await fetch("/api/v1/ingredients/price-template.xlsx", {
+        headers: { "X-API-Key": key.value },
+      });
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(`${response.status}: ${body.detail}`);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url; link.download = "ingredient-price-template.xlsx";
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { setStatus(excelForm, error.message, "error"); }
+  });
+  excelForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = byId("import-excel");
+    button.disabled = true;
+    setStatus(excelForm, "กำลังตรวจไฟล์ บันทึกราคา และคำนวณราคาเอกสาร...");
+    try {
+      const { body } = await api("/api/v1/ingredients/import-prices", {
+        method: "POST", body: new FormData(excelForm),
+      });
+      const text = `บันทึกราคา ${body.saved} รายการ (แถวซ้ำที่ถูกแทนที่ ${body.duplicates} แถว)` +
+        body.results.map(r => `\n${r.material_code} ${r.active_date}: ${r.outcome}` + repriceText(r.reprice)).join("");
+      setStatus(excelForm, text, body.results.some(r => repriceKind(r.reprice) === "error") ? "error" : "ok");
+    } catch (error) { setStatus(excelForm, error.message, "error"); }
+    finally { button.disabled = false; }
+  });
+
+  // Form 1: new ingredient + first price
+  const unitsBody = byId("units");
+  function unitCodes() {
+    const codes = [newForm.base_unit.value.trim()].filter(Boolean);
+    for (const row of unitsBody.rows) {
+      const code = row.querySelector("[data-field=code]").value.trim();
+      if (code && !codes.includes(code)) codes.push(code);
+    }
+    return codes;
+  }
+  function refreshPriceUnits() { fill(byId("new-price-unit"), unitCodes(), byId("new-price-unit").value); }
+  function addUnitRow() {
+    const row = unitsBody.insertRow();
+    for (const [field, type] of [["code", "text"], ["name", "text"], ["factor", "number"]]) {
+      const input = document.createElement("input");
+      input.dataset.field = field;
+      input.type = type;
+      if (type === "number") { input.step = "any"; input.min = "0"; }
+      if (field === "code") input.setAttribute("list", "unit-options");
+      input.addEventListener("input", refreshPriceUnits);
+      row.insertCell().append(input);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.className = "secondary"; remove.textContent = "ลบ";
+    remove.addEventListener("click", () => { row.remove(); refreshPriceUnits(); });
+    row.insertCell().append(remove);
+  }
+  byId("add-unit").addEventListener("click", addUnitRow);
+  newForm.base_unit.addEventListener("input", refreshPriceUnits);
+
+  newForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const f = newForm;
+    const units = [];
+    for (const row of unitsBody.rows) {
+      const get = field => row.querySelector(`[data-field=${field}]`).value.trim();
+      if (!get("code")) continue;
+      units.push({ code: get("code"), name: get("name") || null, factor_to_base: get("factor") });
+    }
+    const payload = {
+      code: f.code.value.trim(), name: f.name.value.trim(), base_unit: f.base_unit.value.trim(), units,
+      category: optional(f.category.value), cost_type: optional(f.cost_type.value),
+      accounting_category: optional(f.accounting_category.value), material_group: optional(f.material_group.value),
+      default_yield_factor: optional(f.default_yield_factor.value), active: f.active.checked,
+      price: {
+        amount: f.amount.value, quantity: f.quantity.value, unit_code: f.unit_code.value,
+        effective_date: f.effective_date.value, note: optional(f.note.value),
+      },
+    };
+    try {
+      const { body } = await api("/api/v1/ingredients", { method: "POST", body: JSON.stringify(payload) });
+      const p = body.price;
+      setStatus(f, `บันทึกแล้ว: ${body.ingredient.code} ${body.ingredient.name}\nราคา ${p.price.amount} บาท / ${p.price.quantity} ${p.price.unitCode}       (= ${p.baseQuantity} ${p.baseUnit}) มีผล ${f.effective_date.value}` + repriceText(body.reprice), repriceKind(body.reprice));
+    } catch (error) { setStatus(f, error.message, "error"); }
+  });
+
+  // Form 2: price for an existing ingredient
+  const info = byId("ingredient-info"), saveButton = byId("save-price");
+  async function lookup(clearStatus = true) {
+    saveButton.disabled = true;
+    info.textContent = "";
+    fill(byId("price-unit"), []);
+    const code = priceForm.ingredient_code.value.trim();
+    if (!code) return;
+    try {
+      const { body } = await api(`/api/v1/ingredients/${encodeURIComponent(code)}`);
+      const ing = body.ingredient, last = body.latest_price;
+      const units = ing.units.map(u => `${u.code} = ${u.factorToBase} ${ing.baseUnit}`).join(", ");
+      info.textContent = `${ing.code} ${ing.name} · หน่วย: ${units}` + (last
+        ? ` · ราคาล่าสุด ${last.price.amount} บาท / ${last.price.quantity} ${last.price.unitCode} มีผล ${last.effectiveAt.slice(0, 10)}`
+        : " · ยังไม่มีราคา");
+      fill(byId("price-unit"), ing.units.map(u => u.code), last ? last.price.unitCode : ing.baseUnit);
+      saveButton.disabled = false;
+      if (clearStatus) setStatus(priceForm, "");
+    } catch (error) { setStatus(priceForm, error.message, "error"); }
+  }
+  byId("lookup").addEventListener("click", () => lookup());
+  priceForm.ingredient_code.addEventListener("change", () => lookup());
+  priceForm.ingredient_code.addEventListener("input", () => { saveButton.disabled = true; });
+
+  priceForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const f = priceForm;
+    const payload = {
+      ingredient_code: f.ingredient_code.value.trim(), amount: f.amount.value, quantity: f.quantity.value,
+      unit_code: f.unit_code.value, effective_date: f.effective_date.value, note: optional(f.note.value),
+    };
+    try {
+      const { body } = await api("/api/v1/ingredient-prices", { method: "POST", body: JSON.stringify(payload) });
+      const p = body.price;
+      const action = body.outcome === "replaced" ? "แทนที่ราคาเดิมของวันนี้แล้ว" : "เพิ่มราคาแล้ว";
+      setStatus(f, `${action}: ${p.ingredientCode} ${p.price.amount} บาท / ${p.price.quantity} ${p.price.unitCode}       (= ${p.baseQuantity} ${p.baseUnit}) มีผล ${f.effective_date.value}` + repriceText(body.reprice), repriceKind(body.reprice));
+      lookup(false);
+    } catch (error) { setStatus(f, error.message, "error"); }
+  });
+
+  // Form 4: add, edit or remove units of an existing ingredient
+  const unitInfo = byId("unit-info"), saveUnit = byId("save-unit"), unitRows = byId("unit-rows");
+  const unitPath = (code, unit) => `/api/v1/ingredients/${encodeURIComponent(code)}/units` +
+    (unit ? `/${encodeURIComponent(unit)}` : "");
+  function renderUnits(ing) {
+    unitRows.replaceChildren();
+    for (const u of ing.units) {
+      const row = unitRows.insertRow(), isBase = u.code === ing.baseUnit;
+      row.insertCell().textContent = u.code + (isBase ? " (หน่วยฐาน)" : "");
+      const name = Object.assign(document.createElement("input"), { value: u.name, maxLength: 200 });
+      const factor = Object.assign(document.createElement("input"),
+        { type: "number", step: "any", min: "0", value: u.factorToBase, disabled: isBase });
+      row.insertCell().append(name);
+      row.insertCell().append(factor);
+      const actions = row.insertCell();
+      const save = Object.assign(document.createElement("button"), { type: "button", textContent: "บันทึก" });
+      save.addEventListener("click", () => editUnit(ing, u, name.value, factor.value));
+      actions.append(save);
+      if (!isBase) {
+        const remove = Object.assign(document.createElement("button"),
+          { type: "button", className: "secondary", textContent: "ลบ" });
+        remove.addEventListener("click", () => removeUnit(ing, u));
+        actions.append(" ", remove);
+      }
+    }
+  }
+  async function editUnit(ing, u, name, factor) {
+    const changed = factor !== u.factorToBase;
+    if (!confirm(`แก้หน่วย ${u.code} ของ ${ing.code}: ชื่อ "${name.trim() || u.code}", factorToBase ${factor}` +
+      (changed ? `\n(เดิม ${u.factorToBase}) เอกสารที่ใช้หน่วยนี้จะถูกคิดราคาใหม่ทับราคาเดิม` : "") + "\nยืนยัน?")) return;
+    setStatus(unitForm, "กำลังบันทึกและคำนวณราคา...");
+    try {
+      const { body } = await api(unitPath(ing.code, u.code), { method: "PUT",
+        body: JSON.stringify({ name: optional(name), factor_to_base: factor }) });
+      setStatus(unitForm, `แก้หน่วยแล้ว: ${ing.code} ${body.unit.code} (${body.unit.name}) = ${body.unit.factorToBase} ` +
+        `${ing.baseUnit}` + (body.rebased_prices ? `\nคำนวณ baseQuantity ใหม่ ${body.rebased_prices} ราคา` : "") +
+        repriceText(body.reprice), repriceKind(body.reprice));
+    } catch (error) { setStatus(unitForm, error.message, "error"); }
+    await unitLookup();
+  }
+  async function removeUnit(ing, u) {
+    if (!confirm(`ลบหน่วย ${u.code} ของ ${ing.code}?\nเอกสารที่ใช้หน่วยนี้จะถูกล้างราคาเป็น 0`)) return;
+    try {
+      const { body } = await api(unitPath(ing.code, u.code), { method: "DELETE" });
+      setStatus(unitForm, body.reset.error ? `⚠ ${body.reset.error}` :
+        `ลบหน่วย ${u.code} แล้ว · ล้างราคาเอกสาร ${body.reset.rows} แถว`, body.reset.error ? "error" : "ok");
+    } catch (error) { setStatus(unitForm, error.message, "error"); }
+    await unitLookup();
+  }
+  async function unitLookup() {
+    saveUnit.disabled = true;
+    unitInfo.textContent = "";
+    unitRows.replaceChildren();
+    const code = unitForm.ingredient_code.value.trim();
+    if (!code) return;
+    try {
+      const { body } = await api(`/api/v1/ingredients/${encodeURIComponent(code)}`);
+      const ing = body.ingredient;
+      unitInfo.textContent = `${ing.code} ${ing.name} · หน่วยฐาน ${ing.baseUnit}`;
+      renderUnits(ing);
+      saveUnit.disabled = false;
+    } catch (error) { setStatus(unitForm, error.message, "error"); }
+  }
+  byId("unit-lookup").addEventListener("click", unitLookup);
+  unitForm.ingredient_code.addEventListener("change", unitLookup);
+  unitForm.ingredient_code.addEventListener("input", () => { saveUnit.disabled = true; });
+
+  unitForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const f = unitForm, code = f.ingredient_code.value.trim();
+    const payload = { code: f.code.value.trim(), name: optional(f.name.value), factor_to_base: f.factor_to_base.value };
+    saveUnit.disabled = true;
+    try {
+      const { body } = await api(unitPath(code), { method: "POST", body: JSON.stringify(payload) });
+      const u = body.unit;
+      setStatus(f, `เพิ่มหน่วยแล้ว: ${code} ${u.code} (${u.name}) = ${u.factorToBase} ${body.ingredient.baseUnit}` +
+        repriceText(body.reprice), repriceKind(body.reprice));
+      f.code.value = f.name.value = f.factor_to_base.value = "";
+    } catch (error) { setStatus(f, error.message, "error"); }
+    finally { await unitLookup(); }
+  });
+</script>
+</body>
+</html>

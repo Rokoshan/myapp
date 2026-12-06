@@ -1,0 +1,135 @@
+services:
+  db:
+    image: mysql:8.4.0
+    restart: unless-stopped
+
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD} # กำหนด user ของ root mysql
+      MYSQL_DATABASE: ${MYSQL_DATABASE} # กำหนด database เริ่มต้นของ mysql
+      MYSQL_USER: ${MYSQL_USER} # กำหนด user ของ mysql
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD} # กำหนด password ของ mysql
+    ports:
+      - "127.0.0.1:4406:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./backend/db/mysql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_PASSWORD}"
+          mysql --protocol=TCP -h 127.0.0.1
+          -u "$${MYSQL_USER}" "$${MYSQL_DATABASE}"
+          -e "SELECT 1" >/dev/null 2>&1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  mongodb:
+    image: mongo:8.0
+    command: ["mongod", "--port", "27018", "--bind_ip_all"]
+    restart: unless-stopped
+
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
+
+    ports:
+      - "127.0.0.1:28017:27018"
+
+    volumes:
+      - mongo_data:/data/db
+
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --port
+        - "27018"
+        - --quiet
+        - --eval
+        - "quit(db.adminCommand('ping').ok ? 0 : 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  schema-setup:
+    build: ./backend/setup
+    restart: "no"
+
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+    environment:
+      MONGO_HOST: mongodb
+      MONGO_ADMIN_USER: admin
+      MONGO_ADMIN_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?Set MONGO_APP_PASSWORD}
+
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin:latest
+    environment:
+      PMA_HOST: db # ระบุ host ที่จะให้ phpmyadmin ไปจัดการ ซึ่งสามารถใส่เป็นชื่อ container name (db) ได้เลย
+      PMA_PORT: 3306 # ระบุ port ของ Database
+      PMA_USER: ${MYSQL_USER} # ระบุ user ของ Database
+      PMA_PASSWORD: ${MYSQL_PASSWORD} # ระบุ password ของ Database
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4501:80"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Publish through the host's HTTPS reverse proxy, never directly to the internet.
+  # Set SALES_API_KEY in .env before starting: docker compose up -d api
+  # Interactive API documentation is at /docs; use Authorize with X-API-Key.
+  # Ingredient admin page /admin/ingredients writes MongoDB and needs INGREDIENT_ADMIN_API_KEY in .env.
+  api:
+    image: ghcr.io/rokoshan/pos-sales:1.2.3
+    command: ["python", "-m", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - .env
+    environment:
+      MYSQL_HOST: db
+      MYSQL_PORT: "3306"
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27018"
+      INGREDIENT_ADMIN_API_KEY: ${INGREDIENT_ADMIN_API_KEY:-}
+      SALES_API_KEY: ${SALES_API_KEY:-}
+    ports:
+      - "127.0.0.1:8000:8001"
+    # Chromium renders the weekly orders PDF; the 64 MB default /dev/shm can crash it.
+    shm_size: "1gb"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+
+  scraper:
+    image: ghcr.io/rokoshan/pos-sales:1.2.3
+    env_file:
+      - .env
+    environment:
+      MYSQL_HOST: db
+      MYSQL_PORT: "3306"
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27018"
+      TZ: Asia/Bangkok
+    volumes:
+      - ./backend/logs:/app/logs
+    shm_size: "1gb"
+    depends_on:
+      db:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+
+volumes:
+  mysql_data:
+  mongo_data:

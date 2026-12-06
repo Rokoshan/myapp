@@ -1,0 +1,310 @@
+"""Recipe costing API (/api/v1/recipes, /api/v1/recipe-versions, /api/v1/recipe-lookups).
+
+Every endpoint requires X-API-Key = RECIPE_ADMIN_API_KEY (applied in app.api.include_router).
+Decimals are exact JSON strings. Business-rule errors return {"detail": str | [str]};
+409 means a lock_version / duplicate conflict.
+"""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, field_validator
+
+from app.repositories.ingredient_repository import IngredientRepository
+from app.repositories.recipe_repository import RecipeRepository, open_connection
+from app.services import recipe_excel
+from app.services.recipe_costing import plain, quantize
+from app.services.recipe_service import RecipeService, thai_today
+
+router = APIRouter(prefix="/api/v1", tags=["recipes"])
+
+
+def _blank_to_none(value):
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+BranchKey = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2)] | None,
+    BeforeValidator(_blank_to_none),
+]
+OptionalCode = Annotated[Code | None, BeforeValidator(_blank_to_none)]
+Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)]
+
+
+def _optional_text(max_length: int):
+    return Annotated[
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=max_length)] | None,
+        BeforeValidator(_blank_to_none),
+    ]
+
+
+class RecipeCreate(BaseModel):
+    recipe_code: Code
+    recipe_type: Literal["CENTRAL_KITCHEN", "BRANCH"]
+    branch_key: BranchKey = None
+    output_material_code: OptionalCode = None
+
+
+class DraftIngredientIn(BaseModel):
+    material_code: Code
+    quantity: Quantity
+    unit_code: Code
+    note: _optional_text(500) = None
+
+
+class DraftIn(BaseModel):
+    recipe_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    output_quantity: Quantity
+    output_unit_code: Code
+    ingredients: list[DraftIngredientIn] = Field(default_factory=list, max_length=200)
+    instructions: list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = \
+        Field(default_factory=list, max_length=100)
+    note: _optional_text(2000) = None
+    change_note: _optional_text(1000) = None
+
+    @field_validator("instructions")
+    @classmethod
+    def _drop_blank(cls, value: list[str]) -> list[str]:
+        return [step for step in value if step]
+
+
+class DraftUpdate(DraftIn):
+    lock_version: int = Field(ge=1)
+
+
+class CostPreviewIn(DraftIn):
+    cost_date: date
+    branch_key: BranchKey = None
+
+
+class PublishIn(BaseModel):
+    effective_from: date
+    lock_version: int = Field(ge=1)
+
+
+class DiscardIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    lock_version: int = Field(ge=1)
+
+
+class RecalculateIn(BaseModel):
+    cost_date: date | None = None
+    branch_key: BranchKey = None
+
+
+_mongo_client = None
+
+
+def get_recipe_service(
+    x_recipe_user: Annotated[str | None, Header(max_length=100)] = None,
+):
+    global _mongo_client
+    if _mongo_client is None:
+        from app.db import MongoClient
+
+        _mongo_client = MongoClient(keep_open=True)
+    with open_connection() as connection:
+        yield RecipeService(RecipeRepository(connection), IngredientRepository(_mongo_client),
+                            (x_recipe_user or "").strip() or "recipe-web")
+
+
+Service = Annotated[RecipeService, Depends(get_recipe_service)]
+
+
+def to_json(value):
+    """Decimals -> exact strings (never floats), dates -> ISO."""
+    if isinstance(value, Decimal):
+        return plain(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: to_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [to_json(item) for item in value]
+    return value
+
+
+def cost_json(cost: dict | None):
+    if cost is None:
+        return None
+    lines = [{key: value for key, value in line.items() if key not in ("factor_to_base", "price_detail")}
+             | {"unit_price": None if line["unit_price"] is None else quantize(line["unit_price"])}
+             for line in cost["lines"]]
+    return to_json({**cost, "lines": lines})
+
+
+def _draft(data: DraftIn) -> dict:
+    return data.model_dump(include=set(DraftIn.model_fields))
+
+
+# --- lookups -------------------------------------------------------------------------------------
+
+@router.get("/recipe-lookups/branches")
+def recipe_branches(service: Service):
+    """Branches for recipe forms: [{branch_key, branch_name}]."""
+    return service.repo.list_branches()
+
+
+@router.get("/recipe-lookups/ingredients")
+def recipe_ingredients(
+    service: Service,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    codes: Annotated[str | None, Query(max_length=10000)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 20,
+):
+    """Search active ingredients by code/name (q), or get exact codes (comma-separated, any status)."""
+    code_list = list(dict.fromkeys(c.strip() for c in (codes or "").split(",") if c.strip()))[:200]
+    return service.search_ingredients(q, code_list, limit)
+
+
+# --- recipes -------------------------------------------------------------------------------------
+
+@router.get("/recipes")
+def list_recipes(
+    service: Service,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    recipe_type: Literal["CENTRAL_KITCHEN", "BRANCH"] | None = None,
+    branch_key: Annotated[str | None, Query(max_length=2, description="Empty = standard recipes only")] = None,
+    active: bool | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 20,
+):
+    """Recipes with their version effective today (Thai date) and open draft."""
+    rows, total = service.repo.list_recipes(
+        today=thai_today(), q=(q or "").strip() or None, recipe_type=recipe_type,
+        branch_key=None if branch_key is None else branch_key.strip(), active=active,
+        page=page, page_size=page_size)
+    return {"items": to_json(rows), "total": total}
+
+
+@router.post("/recipes", status_code=201)
+def create_recipe(data: RecipeCreate, service: Service):
+    return to_json(service.create_recipe(data.model_dump()))
+
+
+@router.get("/recipes/{recipe_id}")
+def recipe_detail(recipe_id: int, service: Service):
+    return to_json(service.recipe_detail(recipe_id))
+
+
+@router.post("/recipes/{recipe_id}/versions", status_code=201)
+def create_draft(recipe_id: int, data: DraftIn, service: Service):
+    """Create the recipe's draft (409 if a draft already exists)."""
+    return to_json(service.create_draft(recipe_id, _draft(data)))
+
+
+@router.get("/recipes/{recipe_id}/cost")
+def recipe_cost(
+    recipe_id: int,
+    service: Service,
+    cost_date: Annotated[date | None, Query(alias="date")] = None,
+    branch: Annotated[str | None, Query(max_length=2)] = None,
+):
+    """Live cost of the version effective on `date` (default today); 404 if none is effective."""
+    return cost_json(service.recipe_cost(recipe_id, cost_date or thai_today(), (branch or "").strip() or None))
+
+
+# --- versions ------------------------------------------------------------------------------------
+
+@router.get("/recipe-versions/{version_id}")
+def get_version(version_id: int, service: Service):
+    return to_json(service.get_version(version_id))
+
+
+@router.put("/recipe-versions/{version_id}")
+def update_draft(version_id: int, data: DraftUpdate, service: Service):
+    return to_json(service.update_draft(version_id, _draft(data), data.lock_version))
+
+
+@router.post("/recipe-versions/{version_id}/copy", status_code=201)
+def copy_version(version_id: int, service: Service):
+    """Copy a published/discarded version into a new draft."""
+    return to_json(service.copy_version(version_id))
+
+
+@router.post("/recipe-versions/{version_id}/cost-preview")
+def cost_preview(version_id: int, data: CostPreviewIn, service: Service):
+    """Cost the submitted (unsaved) formula; nothing is stored."""
+    return cost_json(service.cost_preview(version_id, _draft(data), data.cost_date, data.branch_key))
+
+
+@router.post("/recipe-versions/{version_id}/publish")
+def publish(version_id: int, data: PublishIn, service: Service):
+    """Publish a draft, store its costing on effective_from and, for central kitchen recipes,
+    write the output price to ingredient_prices and reprice document_transactions."""
+    result = service.publish(version_id, data.effective_from, data.lock_version)
+    return to_json({**result, "costing": cost_json(result["costing"])})
+
+
+@router.post("/recipe-versions/{version_id}/discard")
+def discard(version_id: int, data: DiscardIn, service: Service):
+    """Discard a draft, or a published version before its effective date."""
+    return to_json(service.discard(version_id, data.reason, data.lock_version))
+
+
+@router.post("/recipe-versions/{version_id}/costings", status_code=201)
+def recalculate(version_id: int, data: RecalculateIn, service: Service):
+    """Store a new costing of a published version (e.g. after price changes) and resend
+    central kitchen prices. cost_date defaults to today (or effective_from if later)."""
+    result = service.recalculate(version_id, data.cost_date, data.branch_key)
+    return to_json({**result, "costing": cost_json(result["costing"])})
+
+
+# --- Excel import --------------------------------------------------------------------------------
+
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@router.get("/recipe-imports/template.xlsx")
+def recipe_import_template():
+    return Response(recipe_excel.template_bytes(), media_type=XLSX_TYPE, headers={
+        "Content-Disposition": 'attachment; filename="recipe_import_template.xlsx"',
+        "Cache-Control": "no-store"})
+
+
+def _validation_messages(exc: ValidationError) -> list[str]:
+    messages = []
+    for error in exc.errors():
+        loc = list(error["loc"])
+        if len(loc) >= 2 and loc[0] == "ingredients" and isinstance(loc[1], int):
+            loc[:2] = [f"วัตถุดิบบรรทัด {loc[1] + 1}"]
+        messages.append(f"{'.'.join(str(part) for part in loc)}: {error['msg']}")
+    return messages
+
+
+def _import_items(file: UploadFile) -> list[dict]:
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(422, "รองรับเฉพาะไฟล์ .xlsx")
+    content = file.file.read(recipe_excel.MAX_FILE_BYTES + 1)
+    try:
+        items = recipe_excel.parse_workbook(content)
+    except recipe_excel.ExcelRecipeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    for item in items:
+        if item["errors"]:
+            continue
+        try:
+            item["recipe"] = RecipeCreate.model_validate(item["recipe"]).model_dump()
+        except ValidationError as exc:
+            item["errors"] += _validation_messages(exc)
+        try:
+            item["draft"] = _draft(DraftIn.model_validate(item["draft"]))
+        except ValidationError as exc:
+            item["errors"] += _validation_messages(exc)
+    return items
+
+
+@router.post("/recipe-imports/preview")
+def recipe_import_preview(service: Service, file: Annotated[UploadFile, File()]):
+    """Check an Excel file and cost each valid recipe on effective_from (default today); nothing is saved."""
+    return to_json(service.import_recipes(_import_items(file), commit=False))
+
+
+@router.post("/recipe-imports/commit")
+def recipe_import_commit(service: Service, file: Annotated[UploadFile, File()]):
+    """Re-check the same file and create a recipe (if new) and a DRAFT for each valid recipe.
+    Recipes with errors are skipped; nothing is published."""
+    return to_json(service.import_recipes(_import_items(file), commit=True))
