@@ -44,6 +44,7 @@ import { useIngredientsByCodes } from '../ingredients/api'
 import { IngredientSelect } from '../ingredients/IngredientSelect'
 import { recipeKeys, useCopyVersion, useCostPreview, useCreateDraft, useRecipe, useRecipeVersion, useUpdateDraft } from './api'
 import { CostView } from './CostView'
+import { RecipeImageCard } from './RecipeImageCard'
 import { type DraftForm, draftSchema, emptyIngredient, toForm, toPayload } from './schemas'
 import { DiscardModal, PublishModal } from './VersionModals'
 
@@ -189,7 +190,10 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
   }
 
   const unitOptions = (code: string) =>
-    (ingredientMap[code]?.units ?? []).map((u) => ({ value: u.code, label: `${u.code} (${u.name})` }))
+    (ingredientMap[code]?.units ?? []).map((u) => ({
+      value: u.code,
+      label: u.name && u.name !== u.code ? `${u.code} (${u.name})` : u.code,
+    }))
 
   const baseQuantity = (code: string, quantity: string, unitCode: string) => {
     const ingredient = ingredientMap[code]
@@ -449,6 +453,8 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
           </Row>
         </Form>
       </Card>
+
+      {recipe.recipe_type === 'BRANCH' && !outputCode && <RecipeImageCard version={version} readOnly={readOnly} />}
 
       <Card
         title="คำนวณต้นทุน (ไม่บันทึก)"

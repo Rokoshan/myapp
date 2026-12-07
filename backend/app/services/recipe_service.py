@@ -35,6 +35,7 @@ BRANCH_PRICE_SOURCE = "branch_recipe"
 SYNC_ENV = "RECIPE_SYNC_CK_PRICES"
 OUTBOX_MAX_ATTEMPTS = 5
 MAX_RECOST_ROUNDS = 12
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
 
 
 class RecipeError(Exception):
@@ -63,6 +64,17 @@ def price_source(recipe: dict) -> str | None:
 
 def _duplicate(exc: IntegrityError) -> bool:
     return getattr(exc, "errno", None) == DUPLICATE_KEY
+
+
+def image_type(content: bytes) -> str | None:
+    """Content type from the file signature (the client's type and filename are not trusted)."""
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 # --- formula -------------------------------------------------------------------------------------
@@ -129,10 +141,11 @@ def _draft_from_version(version: dict) -> dict:
 # --- service -------------------------------------------------------------------------------------
 
 class RecipeService:
-    def __init__(self, repository: RecipeRepository, ingredient_repository, actor: str):
+    def __init__(self, repository: RecipeRepository, ingredient_repository, actor: str, images=None):
         self.repo = repository
         self.ingredients = ingredient_repository
         self.actor = actor
+        self.images = images
 
     # lookups
 
@@ -308,7 +321,47 @@ class RecipeService:
         return version
 
     def get_version(self, version_id: int) -> dict:
-        return self._version(version_id)
+        version = self._version(version_id)
+        version["image"] = self.images.find(version_id) if self.images is not None else None
+        return version
+
+    # menu images (one per version; only menu recipes of branches, editable while DRAFT)
+
+    def _image_target(self, version_id: int) -> dict:
+        """Lock the recipe and version; the version must be a DRAFT of a menu recipe."""
+        version = self._version(version_id)
+        recipe = self._recipe(version["recipe_id"], for_update=True)
+        version = self._version(version_id, for_update=True)
+        if recipe["recipe_type"] != BRANCH or recipe["output_material_code"]:
+            raise RecipeError(422, "ใส่รูปได้เฉพาะสูตรสาขาที่ไม่มี output_material_code")
+        if version["status"] != "DRAFT":
+            raise RecipeError(409, f"V{version['version_no']} สถานะ {version['status']} แก้ไขรูปไม่ได้")
+        return version
+
+    def set_version_image(self, version_id: int, content: bytes) -> dict:
+        if len(content) > IMAGE_MAX_BYTES:
+            raise RecipeError(413, "รูปต้องมีขนาดไม่เกิน 5 MB")
+        content_type = image_type(content)
+        if content_type is None:
+            raise RecipeError(422, "รองรับเฉพาะรูป JPG, PNG หรือ WebP")
+        with self.repo.transaction():
+            self._image_target(version_id)
+            self.images.replace(version_id, content, content_type, f"version-{version_id}", self.actor)
+        logger.info("Recipe image set version=%s type=%s bytes=%s", version_id, content_type, len(content))
+        return self.get_version(version_id)
+
+    def delete_version_image(self, version_id: int) -> dict:
+        with self.repo.transaction():
+            self._image_target(version_id)
+            self.images.delete(version_id)
+        logger.info("Recipe image deleted version=%s", version_id)
+        return self.get_version(version_id)
+
+    def version_image(self, version_id: int) -> tuple[bytes, dict]:
+        found = self.images.read(version_id) if self.images is not None else None
+        if found is None:
+            raise RecipeError(404, "เวอร์ชันนี้ไม่มีรูป")
+        return found
 
     def _locked_draft(self, version_id: int, lock_version: int) -> tuple[dict, dict]:
         version = self._version(version_id)
@@ -361,6 +414,8 @@ class RecipeService:
         with self.repo.transaction():
             recipe = self._recipe(recipe["id"], for_update=True)
             new_id = self._insert_draft(recipe, draft, formula, version_id)
+        if self.images is not None:
+            self.images.copy(version_id, new_id, self.actor)
         logger.info("Recipe version copied from=%s to=%s", version_id, new_id)
         return self.get_version(new_id)
 

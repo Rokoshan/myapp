@@ -14,10 +14,11 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Requ
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, field_validator
 
 from app.repositories.ingredient_repository import IngredientRepository
+from app.repositories.recipe_image_repository import RecipeImageRepository
 from app.repositories.recipe_repository import RecipeRepository, open_connection
 from app.services import recipe_excel
 from app.services.recipe_costing import plain, quantize
-from app.services.recipe_service import RecipeService, thai_today
+from app.services.recipe_service import IMAGE_MAX_BYTES, RecipeService, thai_today
 
 router = APIRouter(prefix="/api/v1", tags=["recipes"])
 
@@ -116,7 +117,8 @@ def get_recipe_service(
     with open_connection() as connection:
         portal_user = getattr(request.state, "portal_user", None)
         actor = portal_user["username"] if portal_user else (x_recipe_user or "").strip() or "recipe-web"
-        yield RecipeService(RecipeRepository(connection), IngredientRepository(_mongo_client), actor)
+        yield RecipeService(RecipeRepository(connection), IngredientRepository(_mongo_client), actor,
+                            images=RecipeImageRepository(_mongo_client))
 
 
 Service = Annotated[RecipeService, Depends(get_recipe_service)]
@@ -229,8 +231,28 @@ def update_draft(version_id: int, data: DraftUpdate, service: Service):
 
 @router.post("/recipe-versions/{version_id}/copy", status_code=201)
 def copy_version(version_id: int, service: Service):
-    """Copy a published/discarded version into a new draft."""
+    """Copy a published/discarded version (and its image) into a new draft."""
     return to_json(service.copy_version(version_id))
+
+
+@router.get("/recipe-versions/{version_id}/image")
+def version_image(version_id: int, service: Service):
+    """Menu image of the version (404 if none). The page adds ?v=<image id> so a new image gets a new URL."""
+    content, info = service.version_image(version_id)
+    return Response(content, media_type=info["content_type"], headers={
+        "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "inline"})
+
+
+@router.post("/recipe-versions/{version_id}/image")
+def upload_version_image(version_id: int, service: Service, file: Annotated[UploadFile, File()]):
+    """Set or replace the menu image of a DRAFT of a branch menu recipe (JPG/PNG/WebP up to 5 MB)."""
+    return to_json(service.set_version_image(version_id, file.file.read(IMAGE_MAX_BYTES + 1)))
+
+
+@router.delete("/recipe-versions/{version_id}/image")
+def delete_version_image(version_id: int, service: Service):
+    return to_json(service.delete_version_image(version_id))
 
 
 @router.post("/recipe-versions/{version_id}/cost-preview")

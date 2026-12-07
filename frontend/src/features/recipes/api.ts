@@ -145,6 +145,26 @@ export function useCostPreview(versionId: number) {
   })
 }
 
+export function versionImageUrl(versionId: number, imageId: string) {
+  return `/api/v1/recipe-versions/${versionId}/image?v=${imageId}`
+}
+
+export function useUploadVersionImage(versionId: number) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (file: File) => api.upload<RecipeVersion>(`/api/v1/recipe-versions/${versionId}/image`, file),
+    onSuccess: (version) => client.setQueryData(recipeKeys.version(versionId), version),
+  })
+}
+
+export function useDeleteVersionImage(versionId: number) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.delete<RecipeVersion>(`/api/v1/recipe-versions/${versionId}/image`),
+    onSuccess: (version) => client.setQueryData(recipeKeys.version(versionId), version),
+  })
+}
+
 export function useDownloadImportTemplate() {
   return useMutation({
     mutationFn: () => api.download('/api/v1/recipe-imports/template.xlsx', 'recipe_import_template.xlsx'),

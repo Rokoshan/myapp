@@ -559,6 +559,9 @@ Food Cost % เมื่อขาย 60 บาทรวม VAT 7%: `9.50 ÷ (60 
 | `POST` | `/api/v1/recipe-versions/{version_id}/publish` | Publish พร้อม `effective_from` บันทึกต้นทุน และส่งราคา Material |
 | `POST` | `/api/v1/recipe-versions/{version_id}/discard` | ยกเลิก Draft หรือเวอร์ชันที่ยังไม่มีผล (ถ้าเคยส่งราคา Material จะลบราคานั้นและปรับราคาเอกสารใหม่) |
 | `POST` | `/api/v1/recipe-versions/{version_id}/costings` | บันทึกต้นทุนใหม่ด้วยมือ เช่น หลังราคาวัตถุดิบเปลี่ยน |
+| `GET` | `/api/v1/recipe-versions/{version_id}/image` | รูปเมนูของเวอร์ชัน (404 ถ้าไม่มี) |
+| `POST` | `/api/v1/recipe-versions/{version_id}/image` | อัปโหลด/เปลี่ยนรูปเมนู (multipart field `file`) |
+| `DELETE` | `/api/v1/recipe-versions/{version_id}/image` | ลบรูปเมนู |
 | `GET` | `/api/v1/recipe-imports/template.xlsx` | ดาวน์โหลด Template Excel |
 | `POST` | `/api/v1/recipe-imports/preview` | ตรวจไฟล์ Excel และคำนวณต้นทุนตัวอย่าง (ไม่บันทึก) |
 | `POST` | `/api/v1/recipe-imports/commit` | ส่งไฟล์เดิมอีกครั้งเพื่อสร้างสูตร (ถ้าใหม่) และร่างของสูตรที่ถูกต้อง |
@@ -579,6 +582,15 @@ Food Cost % เมื่อขาย 60 บาทรวม VAT 7%: `9.50 ÷ (60 
 ```
 
 ไม่ควรฝัง Admin API Key ไว้ใน React bundle หากมีผู้ใช้หลายคน ควรใช้ระบบ Login และกำหนดสิทธิ์ เช่น ผู้ดู ผู้แก้ไข และผู้อนุมัติ
+
+## รูปเมนู
+
+- ใส่ได้เฉพาะสูตร `BRANCH` ที่ไม่มี `output_material_code` (สูตรเมนู) เวอร์ชันละ 1 รูป
+- แก้ไข/ลบได้เฉพาะเวอร์ชัน `DRAFT` (ต้องมีสิทธิ์ `recipes.edit`) เวอร์ชันที่ Publish แล้วรูปจะคงที่ตามเวอร์ชันนั้น
+- คัดลอกเวอร์ชันเป็น Draft ใหม่จะคัดลอกรูปไปด้วย
+- รองรับ JPG, PNG, WebP ไม่เกิน 5 MB ตรวจชนิดไฟล์จาก signature ของไฟล์ ไม่เชื่อนามสกุลหรือ content type ที่ส่งมา
+- เก็บใน MongoDB GridFS bucket `recipe_images` ผูกด้วย `metadata.versionId` (= `recipe_versions.id`) ไม่ต้องเพิ่มตาราง MySQL
+- `GET /recipe-versions/{id}` คืน `image` (`id`, `content_type`, `size`, `uploaded_at`, `uploaded_by`) หรือ `null` หน้าเว็บแสดงรูปจาก `.../image?v={image.id}` เพื่อให้รูปใหม่ได้ URL ใหม่ (cache 1 วัน)
 
 ## การนำเข้าจาก Excel
 

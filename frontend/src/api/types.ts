@@ -90,9 +90,18 @@ export interface Formula {
   note: string | null
 }
 
+export interface RecipeImage {
+  id: string
+  content_type: string
+  size: number
+  uploaded_at: string
+  uploaded_by: string | null
+}
+
 export interface RecipeVersion extends RecipeVersionSummary {
   recipe_id: number
   formula_json: Formula
+  image: RecipeImage | null
 }
 
 export interface DraftIngredientInput {
