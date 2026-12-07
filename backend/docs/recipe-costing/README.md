@@ -562,6 +562,7 @@ Food Cost % เมื่อขาย 60 บาทรวม VAT 7%: `9.50 ÷ (60 
 | `GET` | `/api/v1/recipe-versions/{version_id}/image` | รูปเมนูของเวอร์ชัน (404 ถ้าไม่มี) |
 | `POST` | `/api/v1/recipe-versions/{version_id}/image` | อัปโหลด/เปลี่ยนรูปเมนู (multipart field `file`) |
 | `DELETE` | `/api/v1/recipe-versions/{version_id}/image` | ลบรูปเมนู |
+| `GET` | `/api/v1/recipe-versions/{version_id}/pdf?date=&branch=` | PDF สูตร 1 หน้า A4 ของเวอร์ชันที่บันทึกแล้ว คิดต้นทุน ณ `date` (ค่าเริ่มต้นวันนี้) |
 | `GET` | `/api/v1/recipe-imports/template.xlsx` | ดาวน์โหลด Template Excel |
 | `POST` | `/api/v1/recipe-imports/preview` | ตรวจไฟล์ Excel และคำนวณต้นทุนตัวอย่าง (ไม่บันทึก) |
 | `POST` | `/api/v1/recipe-imports/commit` | ส่งไฟล์เดิมอีกครั้งเพื่อสร้างสูตร (ถ้าใหม่) และร่างของสูตรที่ถูกต้อง |
@@ -591,6 +592,17 @@ Food Cost % เมื่อขาย 60 บาทรวม VAT 7%: `9.50 ÷ (60 
 - รองรับ JPG, PNG, WebP ไม่เกิน 5 MB ตรวจชนิดไฟล์จาก signature ของไฟล์ ไม่เชื่อนามสกุลหรือ content type ที่ส่งมา
 - เก็บใน MongoDB GridFS bucket `recipe_images` ผูกด้วย `metadata.versionId` (= `recipe_versions.id`) ไม่ต้องเพิ่มตาราง MySQL
 - `GET /recipe-versions/{id}` คืน `image` (`id`, `content_type`, `size`, `uploaded_at`, `uploaded_by`) หรือ `null` หน้าเว็บแสดงรูปจาก `.../image?v={image.id}` เพื่อให้รูปใหม่ได้ URL ใหม่ (cache 1 วัน)
+
+## PDF สูตร
+
+ปุ่ม PDF ในการ์ด "คำนวณต้นทุน" ของหน้าเวอร์ชัน ดาวน์โหลดสูตรของเวอร์ชันที่บันทึกแล้ว (ร่างต้องบันทึกก่อน) เป็น A4 แนวตั้ง 1 หน้า
+สร้างที่ Backend ด้วย Playwright/Chromium (`app/services/recipe_pdf.py`, ฟอนต์ไทยจาก `fonts-thai-tlwg` ใน Docker image)
+
+1. หัวกระดาษ: ชื่อสูตร ปริมาณผลผลิต หน่วยผลิต ต้นทุนต่อหน่วย (ณ วันที่/สาขาที่เลือก) และรูปเมนูถ้ามี
+2. ตารางวัตถุดิบ (คอลัมน์ Yield/ใช้จริงแสดงเมื่อมีบรรทัดที่ใส่ yield) พร้อมต้นทุนแต่ละบรรทัด
+3. วิธีทำ และ 4. หมายเหตุ เป็นกรอบเสมอ (ว่างถ้าไม่มีข้อมูล) ขยายเต็มพื้นที่ที่เหลือของหน้า
+
+ได้ 1 หน้าเสมอ: ถ้าเนื้อหายาวเกิน 1 หน้า จะย่อทั้งหน้าลง (ไม่มีขั้นต่ำ) ให้พอดีหน้าโดยไม่ตัดข้อมูลทิ้ง สูตรที่ยาวมากตัวอักษรจะเล็กมาก (ต่ำกว่า 40% จะเขียน warning ลง log)
 
 ## การนำเข้าจาก Excel
 

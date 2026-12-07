@@ -165,6 +165,15 @@ export function useDeleteVersionImage(versionId: number) {
   })
 }
 
+export function useDownloadVersionPdf() {
+  return useMutation({
+    mutationFn: ({ versionId, date, branch, filename }: { versionId: number; date: string; branch: string | null; filename: string }) => {
+      const query = new URLSearchParams({ date, ...(branch ? { branch } : {}) })
+      return api.download(`/api/v1/recipe-versions/${versionId}/pdf?${query}`, filename)
+    },
+  })
+}
+
 export function useDownloadImportTemplate() {
   return useMutation({
     mutationFn: () => api.download('/api/v1/recipe-imports/template.xlsx', 'recipe_import_template.xlsx'),

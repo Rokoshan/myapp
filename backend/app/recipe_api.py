@@ -6,9 +6,11 @@ Decimals are exact JSON strings. Business-rule errors return {"detail": str | [s
 409 means a lock_version / duplicate conflict.
 """
 
+import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, field_validator
@@ -18,8 +20,10 @@ from app.repositories.recipe_image_repository import RecipeImageRepository
 from app.repositories.recipe_repository import RecipeRepository, open_connection
 from app.services import recipe_excel
 from app.services.recipe_costing import plain, quantize
+from app.services.recipe_pdf import render_recipe_pdf
 from app.services.recipe_service import IMAGE_MAX_BYTES, RecipeService, thai_today
 
+logger = logging.getLogger("app.recipe_api")
 router = APIRouter(prefix="/api/v1", tags=["recipes"])
 
 
@@ -253,6 +257,27 @@ def upload_version_image(version_id: int, service: Service, file: Annotated[Uplo
 @router.delete("/recipe-versions/{version_id}/image")
 def delete_version_image(version_id: int, service: Service):
     return to_json(service.delete_version_image(version_id))
+
+
+@router.get("/recipe-versions/{version_id}/pdf", response_class=Response,
+            responses={200: {"content": {"application/pdf": {}}}})
+def version_pdf(
+    version_id: int,
+    service: Service,
+    cost_date: Annotated[date | None, Query(alias="date")] = None,
+    branch: Annotated[str | None, Query(max_length=2)] = None,
+):
+    """One-page A4 recipe sheet of the saved version, costed on `date` (default today) for `branch`."""
+    data = service.version_sheet(version_id, cost_date or thai_today(), (branch or "").strip() or None)
+    try:
+        pdf = render_recipe_pdf(data)
+    except Exception as exc:
+        error_id = uuid4().hex
+        logger.exception("Recipe PDF rendering failed version=%s error_id=%s", version_id, error_id)
+        raise HTTPException(status_code=500, detail=f"สร้าง PDF ไม่สำเร็จ (error_id={error_id})") from exc
+    filename = f"recipe-{version_id}-v{data['version']['version_no']}.pdf"
+    return Response(pdf, media_type="application/pdf", headers={
+        "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.post("/recipe-versions/{version_id}/cost-preview")

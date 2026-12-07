@@ -4,6 +4,7 @@ import {
   CalculatorOutlined,
   CopyOutlined,
   DeleteOutlined,
+  FilePdfOutlined,
   PlusOutlined,
   SaveOutlined,
 } from '@ant-design/icons'
@@ -42,7 +43,7 @@ import { formatQuantity, recipeTypeLabel, statusLabel } from '../../lib/format'
 import { BranchSelect } from '../branches/BranchSelect'
 import { useIngredientsByCodes } from '../ingredients/api'
 import { IngredientSelect } from '../ingredients/IngredientSelect'
-import { recipeKeys, useCopyVersion, useCostPreview, useCreateDraft, useRecipe, useRecipeVersion, useUpdateDraft } from './api'
+import { recipeKeys, useCopyVersion, useCostPreview, useCreateDraft, useDownloadVersionPdf, useRecipe, useRecipeVersion, useUpdateDraft } from './api'
 import { CostView } from './CostView'
 import { RecipeImageCard } from './RecipeImageCard'
 import { type DraftForm, draftSchema, emptyIngredient, toForm, toPayload } from './schemas'
@@ -86,6 +87,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
   const updateDraft = useUpdateDraft(version?.id ?? 0)
   const preview = useCostPreview(version?.id ?? 0)
   const copy = useCopyVersion()
+  const pdf = useDownloadVersionPdf()
   const [publishOpen, setPublishOpen] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
   const [costDate, setCostDate] = useState(dayjs())
@@ -178,6 +180,19 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
       branch_key: recipe.recipe_type === 'CENTRAL_KITCHEN' ? null : costBranch,
     }),
   )
+
+  const downloadPdf = () => {
+    if (!version) return
+    pdf.mutate(
+      {
+        versionId: version.id,
+        date: costDate.format('YYYY-MM-DD'),
+        branch: recipe.recipe_type === 'CENTRAL_KITCHEN' ? null : costBranch,
+        filename: `${recipe.recipe_code}-V${version.version_no}.pdf`,
+      },
+      { onError: (error) => message.error(errorMessage(error)) },
+    )
+  }
 
   const copyToDraft = async () => {
     if (!version) return
@@ -466,6 +481,15 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
             )}
             <Button icon={<CalculatorOutlined />} loading={preview.isPending} disabled={!version} onClick={runPreview}>
               คำนวณ
+            </Button>
+            <Button
+              icon={<FilePdfOutlined />}
+              loading={pdf.isPending}
+              disabled={!version || isDirty}
+              title={isDirty ? 'กรุณาบันทึกก่อนดาวน์โหลด PDF' : 'สูตร 1 หน้า A4 คิดต้นทุน ณ วันที่และสาขาที่เลือก'}
+              onClick={downloadPdf}
+            >
+              PDF
             </Button>
           </Flex>
         }
