@@ -51,6 +51,20 @@ docker compose exec api python -m app.portal_auth set-user admin --admin
 
 Production ต้อง HTTPS และใช้ `PORTAL_COOKIE_SECURE=true` (ค่าเริ่มต้น)
 เฉพาะพัฒนา HTTP บนเครื่องตัวเอง ตั้ง `PORTAL_COOKIE_SECURE=false` ใน environment ของ Backend
+
+## เปิดใช้งานผ่าน HTTPS (Ubuntu server)
+
+เส้นทาง: `https://haveazeed-portal.dynns.com` → `caddy` (443, ออกใบรับรอง Let's Encrypt และต่ออายุอัตโนมัติ) → `web` (Nginx) → `api`
+เปลี่ยนชื่อโดเมนได้ด้วย `PORTAL_DOMAIN` ใน `.env`; ชื่อ DDNS ต้องชี้ไปที่ Public IP ของ server ก่อน
+
+```bash
+sudo ufw allow 80/tcp && sudo ufw allow 443/tcp   # และเปิดใน Firewall ของผู้ให้เช่า ถ้ามี
+docker compose up -d --build web caddy api
+docker compose logs -f caddy                      # รอจนเห็น "certificate obtained successfully"
+docker compose exec api python -m app.portal_auth set-user admin --admin
+```
+
+เปิดสู่อินเทอร์เน็ตเฉพาะ port 80/443 ของ Caddy; MySQL, MongoDB, phpMyAdmin และ API ผูกกับ `127.0.0.1` เท่านั้น
 การ login ผิด 10 ครั้งต่อบัญชีหรือ IP ใน 15 นาทีจะถูกจำกัดชั่วคราว
 หลัง reverse proxy IP ที่ใช้จำกัดเป็น IP ที่ ASGI server เห็น: ตั้ง trusted proxy ของ Uvicorn ให้ตรงกับ deployment เท่านั้น ไม่เชื่อถือ forwarded header จากอินเทอร์เน็ตโดยตรง
 Frontend และ Backend ต้องเป็น same origin; ไม่มี CORS สำหรับ login ข้าม origin

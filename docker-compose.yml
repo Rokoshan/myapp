@@ -108,7 +108,7 @@ services:
     volumes:
       - portal_data:/app/data
     ports:
-      - "127.0.0.1:8000:8001"
+      - "127.0.0.1:8000:8000"
     # Chromium renders the weekly orders PDF; the 64 MB default /dev/shm can crash it.
     shm_size: "1gb"
     restart: unless-stopped
@@ -137,7 +137,32 @@ services:
       mongodb:
         condition: service_healthy
 
+  # Portal web app (React + Nginx); proxies /api and /admin to the api service. Reached only through Caddy.
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - api
+
+  # Public HTTPS entry point: https://haveazeed-portal.dynns.com (override with PORTAL_DOMAIN in .env).
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    environment:
+      PORTAL_DOMAIN: ${PORTAL_DOMAIN:-haveazeed-portal.dynns.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+
 volumes:
   mysql_data:
   mongo_data:
   portal_data:
+  caddy_data:
+  caddy_config:
