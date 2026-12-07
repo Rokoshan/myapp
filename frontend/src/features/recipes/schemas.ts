@@ -7,6 +7,11 @@ const decimal = z
   .regex(/^\d{1,12}(\.\d{1,6})?$/, 'ตัวเลข ทศนิยมไม่เกิน 6 ตำแหน่ง')
   .refine((v) => Number(v) > 0, 'ต้องมากกว่า 0')
 
+const yieldFactor = z
+  .string()
+  .trim()
+  .refine((v) => !v || (/^\d(\.\d{1,6})?$/.test(v) && Number(v) > 0 && Number(v) <= 1), 'ใส่ 0–1 เช่น 0.8')
+
 export const draftSchema = z.object({
   recipe_name: z.string().trim().min(1, 'กรุณาใส่ชื่อสูตร').max(255),
   output_quantity: decimal,
@@ -17,6 +22,7 @@ export const draftSchema = z.object({
         material_code: z.string().min(1, 'เลือกวัตถุดิบ'),
         quantity: decimal,
         unit_code: z.string().min(1, 'เลือกหน่วย'),
+        yield_factor: yieldFactor,
         note: z.string().max(500),
       }),
     )
@@ -32,6 +38,7 @@ export const emptyIngredient: DraftForm['ingredients'][number] = {
   material_code: '',
   quantity: '',
   unit_code: '',
+  yield_factor: '',
   note: '',
 }
 
@@ -58,6 +65,7 @@ export function toForm(version: RecipeVersion | undefined, defaults: { output_un
         material_code: line.materialCode,
         quantity: line.quantity,
         unit_code: line.unitCode,
+        yield_factor: line.yieldFactor ?? '',
         note: line.note ?? '',
       })),
     instructions: (formula.instructions ?? []).join('\n'),
@@ -77,6 +85,7 @@ export function toPayload(form: DraftForm): DraftInput {
       material_code: line.material_code,
       quantity: line.quantity.trim(),
       unit_code: line.unit_code,
+      yield_factor: blankToNull(line.yield_factor),
       note: blankToNull(line.note),
     })),
     instructions: form.instructions

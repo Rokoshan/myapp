@@ -27,6 +27,7 @@ import {
   Spin,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd'
 import dayjs from 'dayjs'
@@ -309,7 +310,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
           size="small"
           pagination={false}
           dataSource={fields}
-          scroll={{ x: 1000 }}
+          scroll={{ x: 1100 }}
           columns={[
             { title: '#', width: 48, render: (_, __, index) => index + 1 },
             {
@@ -380,6 +381,29 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                 const line = lines?.[index]
                 return <Typography.Text type="secondary">{line ? baseQuantity(line.material_code, line.quantity, line.unit_code) : '-'}</Typography.Text>
               },
+            },
+            {
+              title: (
+                <Tooltip title="สัดส่วนที่ใช้ได้จริงหลังตัดแต่ง 0–1 เช่น 0.8 = เหลือ 80% (ว่าง = 1) ต้นทุนคิดจาก ปริมาณ ÷ yield">
+                  Yield
+                </Tooltip>
+              ),
+              width: 100,
+              render: (_, __, index) => (
+                <Controller
+                  control={control}
+                  name={`ingredients.${index}.yield_factor`}
+                  render={({ field, fieldState }) => (
+                    <Input
+                      {...field}
+                      inputMode="decimal"
+                      placeholder="1"
+                      status={fieldState.error && 'error'}
+                      title={fieldState.error?.message}
+                    />
+                  )}
+                />
+              ),
             },
             {
               title: 'หมายเหตุ',

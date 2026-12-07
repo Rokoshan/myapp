@@ -117,6 +117,7 @@ DRAFT ──Publish──▶ PUBLISHED
       "unitCode": "G",
       "baseUnit": "G",
       "factorToBase": "1",
+      "yieldFactor": "0.8",
       "note": null
     }
   ],
@@ -125,7 +126,8 @@ DRAFT ──Publish──▶ PUBLISHED
 }
 ```
 
-- `quantity` คือปริมาณวัตถุดิบที่เบิกใช้จริง
+- `quantity` คือปริมาณวัตถุดิบที่ใช้ได้จริงในสูตร (หลังตัดแต่ง)
+- `yieldFactor` (ไม่บังคับ, มากกว่า 0 ถึง 1, ว่าง/ไม่มี = 1) คือสัดส่วนที่ใช้ได้จริงของวัตถุดิบที่ซื้อ เช่น มะละกอปอกแล้วเหลือ 80% = `0.8`
 - `recipe_versions.output_quantity` คือปริมาณผลผลิตใช้ได้จริงหลังผลิต
 - ราคาไม่อยู่ใน `formula_json` แต่บันทึกใน `recipe_costings.details_json`
 
@@ -436,7 +438,7 @@ Database Constraint ตรวจได้เฉพาะกฎพื้นฐา
 ## การคำนวณ
 
 ```text
-ต้นทุนบรรทัด            = ปริมาณ × factorToBase × ราคาต่อหน่วยฐาน
+ต้นทุนบรรทัด            = ปริมาณ × factorToBase ÷ yieldFactor × ราคาต่อหน่วยฐาน
 ราคาต่อหน่วยฐาน         = price.amount ÷ baseQuantity
 ต้นทุนต่อหน่วยผลผลิต    = (material_cost + additional_cost) ÷ output_quantity
 Food Cost %            = ต้นทุนต่อจาน ÷ ราคาขายไม่รวม VAT × 100
@@ -594,12 +596,13 @@ Food Cost % เมื่อขาย 60 บาทรวม VAT 7%: `9.50 ÷ (60 
 
 **`ingredients`**
 
-| recipe_code | line_no | material_code | quantity | unit_code | note |
-|---|---:|---|---:|---|---|
-| BR-SOMTAM-THAI | 1 | RAW-PAPAYA | 180 | G | |
-| BR-SOMTAM-THAI | 2 | RAW-TOMATO | 40 | G | |
+| recipe_code | line_no | material_code | quantity | unit_code | yield | note |
+|---|---:|---|---:|---|---:|---|
+| BR-SOMTAM-THAI | 1 | RAW-PAPAYA | 180 | G | 0.8 | น้ำหนักหลังปอก |
+| BR-SOMTAM-THAI | 2 | RAW-TOMATO | 40 | G | | |
 
-- เรียงตาม `line_no` (ว่าง = ตามลำดับแถว) `line_no` ห้ามซ้ำในสูตรเดียวกัน `note` ไม่บังคับ
+- เรียงตาม `line_no` (ว่าง = ตามลำดับแถว) `line_no` ห้ามซ้ำในสูตรเดียวกัน `yield` และ `note` ไม่บังคับ
+- `yield` คือสัดส่วนที่ใช้ได้จริง มากกว่า 0 ถึง 1 (ว่าง = 1) ต้นทุนคิดจาก `quantity ÷ yield` เช่น 180 G ที่ yield 0.8 คิดเป็นมะละกอที่ซื้อ 225 G
 - ทุกแถวต้องมี `recipe_code` ที่อยู่ใน Sheet `recipes` มิฉะนั้นปฏิเสธทั้งไฟล์
 
 ขั้นตอน:
@@ -709,4 +712,5 @@ SHOW CREATE TABLE shopinfo;
 - ตารางผูกสูตรเมนูกับรหัสสินค้า POS และราคาขายแบบมีวันที่มีผล สำหรับ Food Cost % อัตโนมัติ
 - ราคา Material ระดับสาขาใน MongoDB
 - วิธีคิดต้นทุนอื่น เช่น FIFO หรือ Moving Average
-- Yield และค่าแรง/พลังงานแบบละเอียด
+- ใช้ `defaultYieldFactor` ของวัตถุดิบเป็นค่าเริ่มต้นอัตโนมัติ (ตอนนี้ระบุ yield ในแต่ละบรรทัดของสูตร)
+- ค่าแรง/พลังงานแบบละเอียด

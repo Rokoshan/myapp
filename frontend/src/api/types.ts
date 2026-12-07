@@ -80,6 +80,7 @@ export interface FormulaIngredient {
   unitCode: string
   baseUnit: string
   factorToBase: Decimal
+  yieldFactor?: Decimal | null
   note: string | null
 }
 
@@ -98,6 +99,7 @@ export interface DraftIngredientInput {
   material_code: string
   quantity: Decimal
   unit_code: string
+  yield_factor?: Decimal | null
   note?: string | null
 }
 
@@ -117,6 +119,7 @@ export interface CostLine {
   material_name: string
   quantity: Decimal
   unit_code: string
+  yield_factor: Decimal
   base_quantity: Decimal
   base_unit: string
   unit_price: Decimal | null

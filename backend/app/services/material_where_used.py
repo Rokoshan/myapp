@@ -1,7 +1,7 @@
 """Recipes that use a material on a business date, directly or through semi-finished recipes.
 
 Quantities are per batch of each recipe (its output_quantity), in the material's base unit:
-    direct:   base = sum(line.quantity x line.factorToBase) of the material's lines
+    direct:   base = sum(line.quantity x line.factorToBase / line.yieldFactor) of the material's lines
     indirect: base = (material base per semi batch / semi batch in semi base units) x semi base used
 A semi recipe is followed only into recipes that would actually cost it (same rule as costing:
 the branch's own producer first, else the standard / central kitchen one).
@@ -10,7 +10,9 @@ the branch's own producer first, else the standard / central kitchen one).
 from datetime import date
 from decimal import Decimal
 
-from app.services.recipe_costing import MAX_DEPTH, CostCalculator, find_unit, plain, quantize, to_decimal
+from app.services.recipe_costing import (
+    MAX_DEPTH, CostCalculator, find_unit, line_base_quantity, plain, quantize, to_decimal,
+)
 
 MAX_ROWS = 500
 UNIT_UNKNOWN = "แปลงหน่วยผลผลิตของสูตรย่อยไม่ได้"
@@ -63,8 +65,7 @@ class WhereUsed:
             version = self._version(recipe["version_id"])
             lines = [line for line in version["formula_json"].get("ingredients") or []
                      if line["materialCode"] == used_code]
-            used_base = sum((to_decimal(line["quantity"]) * to_decimal(line["factorToBase"]) for line in lines),
-                            Decimal(0))
+            used_base = sum((line_base_quantity(line) for line in lines), Decimal(0))
             base = per_used_base * used_base if per_used_base is not None else None
             row_issue, cost = issue, None
             if base is not None:
@@ -85,7 +86,8 @@ class WhereUsed:
                         for step in via],
                 "used_material_code": used_code,
                 "used_material_name": lines[0].get("materialName") if lines else None,
-                "lines": [{"quantity": plain(to_decimal(line["quantity"])), "unit_code": line["unitCode"]}
+                "lines": [{"quantity": plain(to_decimal(line["quantity"])), "unit_code": line["unitCode"],
+                           "yield_factor": plain(line.get("yieldFactor"))}
                           for line in lines],
                 "base_quantity": plain(quantize(base)) if base is not None else None,
                 "base_unit": base_unit, "cost": plain(cost) if cost is not None else None, "issue": row_issue,

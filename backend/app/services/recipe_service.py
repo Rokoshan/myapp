@@ -105,7 +105,8 @@ def build_formula(draft: dict, recipe: dict, ingredient_repository) -> dict:
         ingredients.append({
             "lineNo": number, "materialCode": code, "materialName": ingredient.get("name") or code,
             "quantity": plain(line["quantity"]), "unitCode": unit[0], "baseUnit": ingredient["baseUnit"],
-            "factorToBase": plain(unit[2]), "note": line.get("note"),
+            "factorToBase": plain(unit[2]), "yieldFactor": plain(line.get("yield_factor")),
+            "note": line.get("note"),
         })
     if errors:
         raise RecipeError(422, errors)
@@ -119,7 +120,8 @@ def _draft_from_version(version: dict) -> dict:
         "output_unit_code": version["output_unit_code"], "instructions": formula.get("instructions") or [],
         "note": formula.get("note"), "change_note": version.get("change_note"),
         "ingredients": [{"material_code": line["materialCode"], "quantity": line["quantity"],
-                         "unit_code": line["unitCode"], "note": line.get("note")}
+                         "unit_code": line["unitCode"], "yield_factor": line.get("yieldFactor"),
+                         "note": line.get("note")}
                         for line in formula.get("ingredients") or []],
     }
 

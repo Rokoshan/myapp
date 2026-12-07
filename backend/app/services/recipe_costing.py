@@ -1,9 +1,11 @@
 """Recipe cost calculation (Decimal, LATEST_EFFECTIVE prices).
 
 For each formula line:
-    base_quantity  = quantity x factorToBase                (snapshot in formula_json)
+    base_quantity  = quantity x factorToBase / yieldFactor   (snapshot in formula_json; yield blank = 1)
     price per base = price.amount / baseQuantity            (latest ingredient_prices on/before cost_date)
     line_cost      = base_quantity x price per base
+
+quantity is the usable amount after trimming/loss; dividing by yieldFactor gives the amount bought.
 
 A material produced by a recipe is costed from that recipe instead of ingredient_prices, choosing
 the cost branch's own recipe first, then the standard branch / central kitchen recipe. A line whose
@@ -67,6 +69,16 @@ def find_unit(ingredient: dict, unit: str):
     return None
 
 
+def yield_factor(line: dict) -> Decimal:
+    value = line.get("yieldFactor")
+    return Decimal(1) if value is None else to_decimal(value)
+
+
+def line_base_quantity(line: dict) -> Decimal:
+    """Base units of the material bought for a formula line (usable quantity / yield)."""
+    return to_decimal(line["quantity"]) * to_decimal(line["factorToBase"]) / yield_factor(line)
+
+
 @dataclass
 class BasePrice:
     per_base: Decimal | None
@@ -110,7 +122,7 @@ class CostCalculator:
         self._load(line["materialCode"] for line in lines)
         result_lines, material_cost, complete = [], Decimal(0), True
         for line in lines:
-            base_quantity = to_decimal(line["quantity"]) * to_decimal(line["factorToBase"])
+            base_quantity = line_base_quantity(line)
             price = self._base_price(line["materialCode"], branch_key, stack)
             if price.missing is None and price.base_unit != line["baseUnit"]:
                 price = BasePrice(None, missing=BASE_UNIT_CHANGED,
@@ -125,6 +137,7 @@ class CostCalculator:
                 "line_no": line["lineNo"], "material_code": line["materialCode"],
                 "material_name": line["materialName"], "quantity": to_decimal(line["quantity"]),
                 "unit_code": line["unitCode"], "factor_to_base": to_decimal(line["factorToBase"]),
+                "yield_factor": yield_factor(line),
                 "base_quantity": base_quantity, "base_unit": line["baseUnit"],
                 "unit_price": price.per_base, "line_cost": line_cost, "price_effective_at": price.effective,
                 "price_source": price.source, "missing_reason": price.missing, "price_detail": price.detail,
@@ -200,7 +213,8 @@ def details_json(cost: dict, version: dict, recipe: dict) -> dict:
         "lines": [{
             "lineNo": line["line_no"], "materialCode": line["material_code"], "materialName": line["material_name"],
             "quantity": plain(line["quantity"]), "unitCode": line["unit_code"],
-            "factorToBase": plain(line["factor_to_base"]), "baseQuantity": plain(line["base_quantity"]),
+            "factorToBase": plain(line["factor_to_base"]), "yieldFactor": plain(line["yield_factor"]),
+            "baseQuantity": plain(line["base_quantity"]),
             "baseUnit": line["base_unit"], "unitPrice": plain(line["unit_price"]),
             "lineCost": plain(line["line_cost"]),
             "priceEffectiveAt": line["price_effective_at"].isoformat() if line["price_effective_at"] else None,

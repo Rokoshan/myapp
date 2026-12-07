@@ -33,6 +33,10 @@ BranchKey = Annotated[
 ]
 OptionalCode = Annotated[Code | None, BeforeValidator(_blank_to_none)]
 Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)]
+YieldFactor = Annotated[
+    Annotated[Decimal, Field(gt=0, le=1, max_digits=7, decimal_places=6)] | None,
+    BeforeValidator(_blank_to_none),
+]
 
 
 def _optional_text(max_length: int):
@@ -53,6 +57,7 @@ class DraftIngredientIn(BaseModel):
     material_code: Code
     quantity: Quantity
     unit_code: Code
+    yield_factor: YieldFactor = None
     note: _optional_text(500) = None
 
 

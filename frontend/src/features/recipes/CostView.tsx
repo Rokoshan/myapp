@@ -54,7 +54,13 @@ export function CostView({ cost }: { cost: CostResult }) {
             render: (_, line) => `${formatQuantity(line.quantity)} ${line.unit_code}`,
           },
           {
-            title: 'หน่วยฐาน',
+            title: 'Yield',
+            align: 'right',
+            render: (_, line) =>
+              line.yield_factor == null || Number(line.yield_factor) === 1 ? '-' : formatQuantity(line.yield_factor),
+          },
+          {
+            title: 'ใช้จริง (หน่วยฐาน)',
             align: 'right',
             render: (_, line) => `${formatQuantity(line.base_quantity)} ${line.base_unit}`,
           },

@@ -15,7 +15,7 @@ interface Usage {
   output_material_code: string | null
   via: { recipe_id: number; recipe_code: string; recipe_name: string; material_code: string }[]
   used_material_code: string; used_material_name: string | null
-  lines: { quantity: string; unit_code: string }[]
+  lines: { quantity: string; unit_code: string; yield_factor: string | null }[]
   base_quantity: string | null; base_unit: string | null; cost: string | null; issue: string | null
 }
 interface WhereUsed { code: string; name: string; base_unit: string | null; date: string; items: Usage[]; truncated: boolean }
@@ -65,7 +65,8 @@ export function WhereUsedDrawer({ material, onClose }: { material: { code: strin
               <Tag key={step.recipe_id} color="orange">{step.recipe_name}</Tag>)}</Space>
             : <Tag color="blue">ใช้โดยตรง</Tag> },
           { title: 'ใส่ในสูตร', render: (_, row) => <>
-            {row.lines.map((line, i) => <div key={i}>{formatQuantity(line.quantity)} {line.unit_code}</div>)}
+            {row.lines.map((line, i) => <div key={i}>{formatQuantity(line.quantity)} {line.unit_code}
+              {line.yield_factor && <Typography.Text type="secondary"> (yield {formatQuantity(line.yield_factor)})</Typography.Text>}</div>)}
             {row.via.length > 0 && <Typography.Text type="secondary">{row.used_material_name ?? row.used_material_code}</Typography.Text>}</> },
           { title: `คิดเป็น${query.data ? ` ${query.data.name}` : ''}`, align: 'right', render: (_, row) => row.base_quantity === null ? '-'
             : <><Typography.Text strong>{formatQuantity(row.base_quantity)}</Typography.Text> {row.base_unit}

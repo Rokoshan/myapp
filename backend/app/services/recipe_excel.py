@@ -4,7 +4,8 @@ Sheet `recipes` (one row per recipe_code): recipe_code, recipe_name, recipe_type
 output_material_code, output_quantity, output_unit_code, effective_from and the optional columns
 instructions (one step per line), note, change_note. effective_from is optional: it is the cost
 date of the preview and the proposed publish date; imports only create drafts.
-Sheet `ingredients`: recipe_code, line_no, material_code, quantity, unit_code and optional note.
+Sheet `ingredients`: recipe_code, line_no, material_code, quantity, unit_code and optional yield
+(0-1, usable fraction after trimming; blank = 1) and note.
 Rows are ordered by line_no (blank = sheet order).
 
 Only .xlsx is supported and no file is retained. Business validation (RecipeCreate/DraftIn,
@@ -27,7 +28,7 @@ RECIPE_COLUMNS = ("recipe_code", "recipe_name", "recipe_type", "branch_key", "ou
                   "output_quantity", "output_unit_code", "effective_from")
 RECIPE_OPTIONAL = ("instructions", "note", "change_note")
 INGREDIENT_COLUMNS = ("recipe_code", "line_no", "material_code", "quantity", "unit_code")
-INGREDIENT_OPTIONAL = ("note",)
+INGREDIENT_OPTIONAL = ("yield", "note")
 TEXT_COLUMNS = {"recipe_code", "recipe_type", "branch_key", "output_material_code", "output_unit_code",
                 "material_code", "unit_code"}
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -51,12 +52,12 @@ def template_bytes() -> bytes:
                     None, None, None))
     ingredients = workbook.create_sheet(INGREDIENT_SHEET)
     ingredients.append((*INGREDIENT_COLUMNS, *INGREDIENT_OPTIONAL))
-    ingredients.append(("CK-NAMPRIK-001", 1, "RAW-CHILI", 0.5, "KG", None))
-    ingredients.append(("CK-NAMPRIK-001", 2, "RAW-SHALLOT", 0.3, "KG", None))
-    ingredients.append(("BR-SOMTAM-THAI", 1, "RAW-PAPAYA", 180, "G", None))
-    ingredients.append(("BR-SOMTAM-THAI", 2, "CK-NAMPRIK", 15, "G", "จากครัวกลาง"))
+    ingredients.append(("CK-NAMPRIK-001", 1, "RAW-CHILI", 0.5, "KG", None, None))
+    ingredients.append(("CK-NAMPRIK-001", 2, "RAW-SHALLOT", 0.3, "KG", 0.85, "ปอกเปลือกแล้ว"))
+    ingredients.append(("BR-SOMTAM-THAI", 1, "RAW-PAPAYA", 180, "G", 0.8, "น้ำหนักหลังปอก"))
+    ingredients.append(("BR-SOMTAM-THAI", 2, "CK-NAMPRIK", 15, "G", None, "จากครัวกลาง"))
     widths = {RECIPE_SHEET: (20, 30, 18, 12, 22, 16, 18, 16, 40, 30, 30),
-              INGREDIENT_SHEET: (20, 10, 22, 12, 12, 30)}
+              INGREDIENT_SHEET: (20, 10, 22, 12, 12, 10, 30)}
     for sheet in (recipes, ingredients):
         sheet.freeze_panes = "A2"
         names = [cell.value for cell in sheet[1]]
@@ -234,6 +235,7 @@ def _ingredient_line(number: int, values: dict, by_code: dict, lines: dict) -> s
             "material_code": _text("material_code", values["material_code"]),
             "quantity": _number("quantity", values["quantity"]),
             "unit_code": _text("unit_code", values["unit_code"]),
+            "yield_factor": _number("yield", values.get("yield")),
             "note": _text("note", values.get("note")),
         })
     except ValueError as exc:
@@ -249,5 +251,5 @@ def _attach_lines(item: dict, lines: list[dict]) -> None:
                                                          pair[1]["line_no"] or 0, pair[0]))
     if item["draft"]:
         item["draft"]["ingredients"] = [
-            {key: line[key] for key in ("material_code", "quantity", "unit_code", "note")}
+            {key: line[key] for key in ("material_code", "quantity", "unit_code", "yield_factor", "note")}
             for _, line in ordered]
