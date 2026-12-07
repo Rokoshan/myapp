@@ -7,14 +7,16 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ApiError } from './api/client'
 import App from './App.tsx'
-import { setApiKey } from './auth/apiKeyStore'
+import { setUser } from './auth/sessionStore'
 import './index.css'
 
 dayjs.locale('th')
 
-// An invalid key is cleared so the API key dialog opens again.
 function handleAuthError(error: unknown) {
-  if (error instanceof ApiError && (error.status === 401 || error.status === 403)) setApiKey(null)
+  if (error instanceof ApiError && error.status === 401) {
+    setUser(null)
+    queryClient.clear()
+  }
 }
 
 const queryClient = new QueryClient({
@@ -31,7 +33,10 @@ const queryClient = new QueryClient({
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ConfigProvider locale={thTH} theme={{ token: { fontFamily: "'Sarabun', 'Noto Sans Thai', system-ui, sans-serif" } }}>
+    <ConfigProvider locale={thTH} theme={{ token: {
+      fontFamily: "'Sarabun', 'Noto Sans Thai', system-ui, sans-serif",
+      colorPrimary: '#d65a32', borderRadius: 12, colorBgLayout: '#f6f4f0',
+    } }}>
       <AntApp>
         <QueryClientProvider client={queryClient}>
           <App />

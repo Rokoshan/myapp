@@ -1,6 +1,11 @@
 import { Button, Result } from 'antd'
-import { createBrowserRouter, Link, Navigate, RouterProvider } from 'react-router'
+import { createBrowserRouter, Link, RouterProvider } from 'react-router'
+import { RequireLogin, RequirePermission, SessionLoader } from './auth/AuthRoutes'
+import { LoginPage } from './auth/LoginPage'
 import { AppLayout } from './components/AppLayout'
+import { PortalPage } from './components/PortalPage'
+import { IngredientAdminPage } from './features/ingredients/IngredientAdminPage'
+import { MaterialCostPage } from './features/materialCost/MaterialCostPage'
 import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
 import { RecipeImportPage } from './features/recipes/RecipeImportPage'
 import { RecipeListPage } from './features/recipes/RecipeListPage'
@@ -12,8 +17,8 @@ function NotFound() {
       status="404"
       title="ไม่พบหน้านี้"
       extra={
-        <Link to="/recipes">
-          <Button type="primary">กลับหน้าสูตรอาหาร</Button>
+        <Link to="/">
+          <Button type="primary">กลับหน้า Portal</Button>
         </Link>
       }
     />
@@ -23,15 +28,30 @@ function NotFound() {
 // A data router is required for useBlocker (unsaved-changes guard in the editor).
 const router = createBrowserRouter([
   {
-    element: <AppLayout />,
+    element: <SessionLoader />,
     children: [
-      { index: true, element: <Navigate to="/recipes" replace /> },
-      { path: 'recipes', element: <RecipeListPage /> },
-      { path: 'recipe-imports', element: <RecipeImportPage /> },
-      { path: 'recipes/:recipeId', element: <RecipeDetailPage /> },
-      { path: 'recipes/:recipeId/versions/new', element: <NewVersionPage /> },
-      { path: 'recipe-versions/:versionId', element: <VersionPage /> },
-      { path: '*', element: <NotFound /> },
+      { path: 'login', element: <LoginPage /> },
+      { element: <RequireLogin />, children: [
+        { element: <AppLayout />, children: [
+          { index: true, element: <PortalPage /> },
+          { element: <RequirePermission permission="recipes.view" />, children: [
+            { path: 'recipes', element: <RecipeListPage /> },
+            { path: 'recipes/:recipeId', element: <RecipeDetailPage /> },
+            { path: 'recipe-versions/:versionId', element: <VersionPage /> },
+          ] },
+          { element: <RequirePermission permission="recipes.edit" />, children: [
+            { path: 'recipe-imports', element: <RecipeImportPage /> },
+            { path: 'recipes/:recipeId/versions/new', element: <NewVersionPage /> },
+          ] },
+          { element: <RequirePermission permission="material_cost.view" />, children: [
+            { path: 'material-cost', element: <MaterialCostPage /> },
+          ] },
+          { element: <RequirePermission admin />, children: [
+            { path: 'ingredients', element: <IngredientAdminPage /> },
+          ] },
+          { path: '*', element: <NotFound /> },
+        ] },
+      ] },
     ],
   },
 ])

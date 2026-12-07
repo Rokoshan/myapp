@@ -19,6 +19,7 @@ import dayjs from 'dayjs'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import type { RecipeDetail, RecipeVersionSummary } from '../../api/types'
+import { usePermission } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { errorMessage } from '../../lib/errors'
 import { formatDate, formatDateTime, formatQuantity, recipeTypeLabel, statusLabel } from '../../lib/format'
@@ -28,6 +29,8 @@ import { CostView } from './CostView'
 import { DiscardModal, PublishModal } from './VersionModals'
 
 export function RecipeDetailPage() {
+  const canEdit = usePermission('recipes.edit')
+  const canPublish = usePermission('recipes.publish')
   const recipeId = Number(useParams().recipeId)
   const { message } = App.useApp()
   const navigate = useNavigate()
@@ -78,7 +81,7 @@ export function RecipeDetailPage() {
           </Space>
         }
         extra={
-          <Button type="primary" icon={draft ? <EditOutlined /> : <PlusOutlined />} loading={copy.isPending} onClick={newDraft}>
+          canEdit && <Button type="primary" icon={draft ? <EditOutlined /> : <PlusOutlined />} loading={copy.isPending} onClick={newDraft}>
             {draft ? `แก้ร่าง V${draft.version_no}` : 'สร้างเวอร์ชันใหม่'}
           </Button>
         }
@@ -136,24 +139,24 @@ export function RecipeDetailPage() {
               fixed: 'right',
               render: (_, v) => (
                 <Space size={4}>
-                  <Tooltip title={v.status === 'DRAFT' ? 'แก้ไข' : 'ดู'}>
+                  <Tooltip title={v.status === 'DRAFT' && canEdit ? 'แก้ไข' : 'ดู'}>
                     <Button
                       size="small"
-                      icon={v.status === 'DRAFT' ? <EditOutlined /> : <EyeOutlined />}
+                      icon={v.status === 'DRAFT' && canEdit ? <EditOutlined /> : <EyeOutlined />}
                       onClick={() => navigate(`/recipe-versions/${v.id}`)}
                     />
                   </Tooltip>
-                  {v.status !== 'DRAFT' && (
+                  {canEdit && v.status !== 'DRAFT' && (
                     <Tooltip title={draft ? 'มีร่างอยู่แล้ว' : 'คัดลอกเป็นร่างใหม่'}>
                       <Button size="small" icon={<CopyOutlined />} disabled={!!draft} onClick={() => copyVersion(v)} />
                     </Tooltip>
                   )}
-                  {v.status === 'DRAFT' && (
+                  {canPublish && v.status === 'DRAFT' && (
                     <Button size="small" type="primary" onClick={() => setPublishing(v)}>
                       Publish
                     </Button>
                   )}
-                  {(v.status === 'DRAFT' || (v.status === 'PUBLISHED' && v.effective_from! > today)) && (
+                  {canPublish && (v.status === 'DRAFT' || (v.status === 'PUBLISHED' && v.effective_from! > today)) && (
                     <Button size="small" danger onClick={() => setDiscarding(v)}>
                       ยกเลิก
                     </Button>

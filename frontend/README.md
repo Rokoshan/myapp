@@ -1,4 +1,4 @@
-# Recipe Costing Frontend
+# Have a Zeed Portal
 
 React + TypeScript + Vite + Ant Design สำหรับจัดการสูตรอาหารและดูต้นทุน รายละเอียดการออกแบบอยู่ที่ [backend/docs/recipe-costing/README.md](../backend/docs/recipe-costing/README.md)
 
@@ -13,26 +13,75 @@ npm.cmd run build
 
 Production ใช้ `Dockerfile` + `nginx.conf` ในโฟลเดอร์นี้ โดย Nginx ส่ง `/api` ต่อไปที่ service `api`
 
-API Key ผู้ใช้กรอกในหน้าเว็บและเก็บใน `sessionStorage` ของแท็บนั้น ห้ามใส่ Key ในตัวแปร `VITE_*`
+ผู้ใช้เข้าสู่ระบบด้วย Username / Password ที่ `/login` แล้วเลือกฟังก์ชันจากหน้า Portal (`/`)
+Session เก็บใน cookie แบบ HttpOnly / SameSite=Strict อายุ 8 ชั่วโมง ไม่เก็บ Password หรือ API Key ใน browser storage
+คำขอที่ไม่ใช่ GET ใช้ CSRF token ที่ได้รับจาก `/api/v1/auth/me`
+เมื่อ session หมดอายุจะกลับหน้า login; `403` แสดงข้อผิดพลาดโดยไม่ logout
+
+## สร้างบัญชีและสิทธิ์ (ฝั่ง Server)
+
+รันจากโฟลเดอร์ `backend` (คำสั่งถาม Password โดยไม่แสดงบนจอ ไม่ใส่ Password ใน command line):
+
+```powershell
+python -m app.portal_auth set-user admin --admin
+python -m app.portal_auth set-user recipe-reader --permissions recipes.view
+python -m app.portal_auth set-user recipe-editor --permissions recipes.edit,material_cost.view
+python -m app.portal_auth set-user recipe-publisher --permissions recipes.publish,material_cost.view
+python -m app.portal_auth list-users
+python -m app.portal_auth disable-user recipe-reader
+```
+
+- `set-user` สร้างหรือแทนที่บัญชีเดิม (รวมสิทธิ์และรหัสผ่าน) และยกเลิก session เดิมทั้งหมด
+- `recipes.view`: ดูสูตร เวอร์ชัน และต้นทุน/ตัวอย่างต้นทุน ไม่บันทึก
+- `recipes.edit`: รวมสิทธิ์ดู + สร้างสูตร แก้/คัดลอกร่าง และนำเข้า Excel
+- `recipes.publish`: รวมสิทธิ์แก้ไข + Publish, ยกเลิกเวอร์ชัน และบันทึกต้นทุนใหม่
+- `material_cost.view`: ดูประวัติราคาวัตถุดิบรายเดือน
+- Admin ได้ทุกสิทธิ์ รวมจัดการ Ingredients; ไม่มีบัญชีหรือรหัสผ่านเริ่มต้น
+- สิทธิ์ Recipes ครอบคลุมทุกสูตรในรอบนี้ ยังไม่จำกัดรายสูตร/สาขา
+- การ Publish/ยกเลิก/คำนวณต้นทุนผลผลิตใหม่ยังซิงก์ราคา Material ตามกติกาเดิม ถือเป็นส่วนหนึ่งของสิทธิ์ Publish ไม่ใช่สิทธิ์แก้ Ingredients โดยตรง
+
+บัญชี, hash รหัสผ่าน (scrypt), session และการจำกัด login เก็บใน SQLite
+กำหนด `PORTAL_AUTH_DB` ให้เป็น absolute path ที่เขียนได้; ค่าเริ่มต้น `backend/data/portal.sqlite3`
+สำรองไฟล์นี้อย่างปลอดภัย และให้สิทธิ์อ่าน/เขียนเฉพาะบัญชีที่รัน API
+Docker Compose ใช้ named volume `portal_data` เพื่อให้บัญชีอยู่หลัง recreate container:
+
+```powershell
+docker compose exec api python -m app.portal_auth set-user admin --admin
+```
+
+Production ต้อง HTTPS และใช้ `PORTAL_COOKIE_SECURE=true` (ค่าเริ่มต้น)
+เฉพาะพัฒนา HTTP บนเครื่องตัวเอง ตั้ง `PORTAL_COOKIE_SECURE=false` ใน environment ของ Backend
+การ login ผิด 10 ครั้งต่อบัญชีหรือ IP ใน 15 นาทีจะถูกจำกัดชั่วคราว
+หลัง reverse proxy IP ที่ใช้จำกัดเป็น IP ที่ ASGI server เห็น: ตั้ง trusted proxy ของ Uvicorn ให้ตรงกับ deployment เท่านั้น ไม่เชื่อถือ forwarded header จากอินเทอร์เน็ตโดยตรง
+Frontend และ Backend ต้องเป็น same origin; ไม่มี CORS สำหรับ login ข้าม origin
+หาก backend dev ใช้ port อื่น ตั้ง `API_PROXY_TARGET` ก่อน `npm.cmd run dev`
+
+Compose ยังอ้างอิง backend image เดิม: ต้อง build/publish image ที่มีการเปลี่ยนแปลงนี้และเปลี่ยน image ของ service `api` ก่อน deploy ไม่ใช่ restart image เก่า
+Sales API / Power Query ยังใช้ `SALES_API_KEY` ตามเดิม และ server integrations ของ Ingredients / Recipes ยังใช้ API Key เดิมได้ ห้ามใส่ Key ใน `VITE_*`
 
 ## โครงสร้าง `src`
 
 ```text
 src/
-├── main.tsx                 Provider: antd (th_TH), React Query, จัดการ 401/403
+├── main.tsx                 Provider: antd (th_TH), React Query, จัดการ session 401
 ├── App.tsx                  Routes
-├── api/                     fetch wrapper (X-API-Key) และ Type ของ API
-├── auth/                    เก็บ API Key
-├── components/              Layout, ApiKeyModal, ErrorAlert
+├── api/                     fetch wrapper (cookie + CSRF) และ Type ของ API
+├── auth/                    Login, session ใน memory, route permission guards
+├── components/              Portal, Layout, ErrorAlert
 ├── lib/                     format ตัวเลข/วันที่, errors, debounce
 └── features/
     ├── branches/            รายการสาขา
     ├── ingredients/         ค้นหาวัตถุดิบจาก MongoDB
-    └── recipes/             รายการสูตร, รายละเอียด, แก้ร่าง, Publish/ยกเลิก, ต้นทุน
+    ├── recipes/             รายการสูตร, รายละเอียด, แก้ร่าง, Publish/ยกเลิก, ต้นทุน
+    └── materialCost/        ประวัติราคาตามเดือน พร้อม checkbox เลือกวัตถุดิบ
 ```
 
 | Path | หน้า |
 |---|---|
+| `/login` | Have a Zeed Portal Login |
+| `/` | หน้าเลือกฟังก์ชันตามสิทธิ์; Food Cost เป็นฟังก์ชันในอนาคต |
+| `/ingredients` | หน้าจัดการวัตถุดิบเดิมภายใน Portal (Admin เท่านั้น) |
+| `/material-cost` | ประวัติราคาต่อหน่วยในเดือน/ปีที่เลือก ทุกวัตถุดิบหรือเฉพาะ checkbox ที่เลือก |
 | `/recipes` | รายการสูตร ค้นหา กรอง สร้างสูตรใหม่ |
 | `/recipes/:recipeId` | ข้อมูลสูตร ประวัติเวอร์ชัน และต้นทุนตามวันที่/สาขา |
 | `/recipes/:recipeId/versions/new` | สร้างร่างแรกของสูตร |
@@ -41,7 +90,14 @@ src/
 
 ## API ที่ Backend ต้องมี
 
-ทุก Endpoint ใช้ Header `X-API-Key` (ค่า `RECIPE_ADMIN_API_KEY` ของ Backend) ตัวเลขทศนิยมรับส่งเป็น String Error ใช้รูปแบบ FastAPI (`{"detail": ...}` โดย `422` อาจเป็น Array ของข้อความ) และใช้ `409` เมื่อ `lock_version` ไม่ตรงหรือข้อมูลชนกัน Type ทั้งหมดอยู่ใน [src/api/types.ts](src/api/types.ts)
+หน้าเว็บใช้ session cookie กับสิทธิ์ Recipes และ CSRF token; API Key เดิมสงวนสำหรับ integrations ตัวเลขทศนิยมรับส่งเป็น String Error ใช้รูปแบบ FastAPI (`{"detail": ...}` โดย `422` อาจเป็น Array ของข้อความ) และใช้ `409` เมื่อ `lock_version` ไม่ตรงหรือข้อมูลชนกัน Type ของ Recipes อยู่ใน [src/api/types.ts](src/api/types.ts)
+
+Material Cost ใช้ `GET /api/v1/material-cost/ingredients` สำหรับตัวเลือก และ
+`POST /api/v1/material-cost/report` ด้วย `{year, month, codes, page, page_size}`
+(`codes: null` = ทั้งหมด, `[]` = ไม่มีรายการ) คืน `{items, total, year, month}`
+ใช้เดือนตาม Asia/Bangkok และปี ค.ศ. แสดงทุกประวัติที่เริ่มมีผลในเดือนนั้น ไม่รวมราคาจากเดือนก่อนและไม่ใช่ยอดซื้อ/เบิกรวม
+วัตถุดิบที่ไม่มีประวัติในเดือนจะแสดงข้อความและราคา `null` ไม่ใช่ 0; ราคา / หน่วยราคา = amount / quantity และราคา / หน่วยฐาน = amount / baseQuantity
+ไม่รวมราคาของต่างหน่วยเป็นยอดรวมที่ไม่มีความหมาย
 
 | Method | Endpoint | Response |
 |---|---|---|

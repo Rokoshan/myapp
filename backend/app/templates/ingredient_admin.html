@@ -5,23 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>จัดการวัตถุดิบและราคา</title>
   <style>
-    :root { color-scheme: light; font-family: Tahoma, Arial, sans-serif; color: #172b3a; background: #f3f6f8; }
+    :root { color-scheme: light; font-family: Tahoma, Arial, sans-serif; color: #302e2b; background: #f6f4f0; }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 20px; }
     main { max-width: 980px; margin: auto; }
     h1 { font-size: 22px; margin: 0 0 6px; }
     h2 { font-size: 16px; margin: 18px 0 8px; }
     .muted { color: #536675; font-size: 12px; }
-    .panel { padding: 14px; margin: 14px 0; background: white; border: 1px solid #d5dee5; border-radius: 8px; }
+    .panel { padding: 20px; margin: 18px 0; background: white; border: 1px solid #e9e4db; border-radius: 12px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
     label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
     label.check { flex-direction: row; align-items: center; }
     input, select, button { font: inherit; border: 1px solid #aabac7; border-radius: 4px; padding: 7px; min-height: 34px; }
-    button { cursor: pointer; background: #174b65; color: white; }
-    button.secondary { background: white; color: #174b65; }
+    button { cursor: pointer; background: #c65b36; color: white; }
+    button.secondary { background: white; color: #a94a2e; }
     button:disabled { cursor: not-allowed; opacity: .5; }
-    .tabs { display: flex; gap: 6px; }
-    .tabs button[aria-selected=false] { background: white; color: #174b65; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tabs button[aria-selected=false] { background: white; color: #a94a2e; }
     .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
     table { border-collapse: collapse; width: 100%; font-size: 13px; }
     th, td { border: 1px solid #d5dee5; padding: 5px; text-align: left; }
@@ -39,9 +39,8 @@
   <div class="muted">บันทึกลง MongoDB (ingredients / ingredient_prices) · ราคาที่บันทึกที่นี่เป็นแหล่ง manual และวันที่เดียวกันจะถูกแทนที่</div>
 
   <div class="panel row">
-    <label>API key<input id="key" type="password" autocomplete="off" placeholder="INGREDIENT_ADMIN_API_KEY" required></label>
-    <button id="connect" type="button">เชื่อมต่อ</button>
-    <span class="muted">ไม่บันทึก key ในเบราว์เซอร์หรือ URL</span>
+    <button id="connect" type="button">โหลดข้อมูลตัวเลือกใหม่</button>
+    <span class="muted">Have a Zeed Portal · สำหรับ Admin เท่านั้น</span>
   </div>
 
   <div class="tabs" role="tablist">
@@ -144,7 +143,11 @@
 <script>
   "use strict";
   const byId = id => document.getElementById(id);
-  const key = byId("key");
+  const session = fetch("/api/v1/auth/me", { credentials: "same-origin" }).then(async response => {
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.detail || "กรุณาเข้าสู่ระบบอีกครั้ง");
+    return body;
+  });
   const newForm = byId("new-form"), priceForm = byId("price-form"), excelForm = byId("excel-form"), unitForm = byId("unit-form");
   const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
   newForm.effective_date.value = priceForm.effective_date.value = today;
@@ -155,10 +158,11 @@
     el.className = "status " + kind;
   }
   async function api(path, options = {}) {
-    if (!key.value) throw new Error("กรุณาใส่ API key");
+    const user = await session;
     const response = await fetch(path, {
       ...options,
-      headers: { "X-API-Key": key.value,
+      credentials: "same-origin",
+      headers: { "X-CSRF-Token": user.csrf_token,
         ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...(options.headers || {}) },
     });
@@ -201,6 +205,7 @@
       setStatus(newForm, "เชื่อมต่อแล้ว", "ok");
     } catch (error) { setStatus(newForm, error.message, "error"); }
   });
+  byId("connect").click();
 
   const panels = [[byId("tab-new"), newForm], [byId("tab-price"), priceForm], [byId("tab-excel"), excelForm], [byId("tab-unit"), unitForm]];
   for (const [tab, panel] of panels) {
@@ -212,9 +217,9 @@
 
   byId("download-template").addEventListener("click", async () => {
     try {
-      if (!key.value) throw new Error("กรุณาใส่ API key");
+      await session;
       const response = await fetch("/api/v1/ingredients/price-template.xlsx", {
-        headers: { "X-API-Key": key.value },
+        credentials: "same-origin",
       });
       if (!response.ok) {
         const body = await response.json();

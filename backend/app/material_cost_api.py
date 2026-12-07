@@ -1,0 +1,86 @@
+"""Monthly ingredient price history, not purchase or consumption totals."""
+
+import logging
+from datetime import datetime
+from decimal import InvalidOperation
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, Field, StringConstraints
+
+from app.portal_auth import require_permission
+from app.repositories.ingredient_repository import IngredientRepository, THAI_TZ
+from app.services.recipe_costing import plain, quantize, thai_date, to_decimal
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/v1/material-cost", tags=["material-cost"])
+_mongo_client = None
+
+
+def get_repository(request: Request):
+    require_permission(request, "material_cost.view")
+    global _mongo_client
+    if _mongo_client is None:
+        from app.db import MongoClient
+
+        _mongo_client = MongoClient(keep_open=True)
+    return IngredientRepository(_mongo_client)
+
+
+Repository = Annotated[IngredientRepository, Depends(get_repository)]
+
+
+class ReportIn(BaseModel):
+    year: int = Field(ge=1, le=9998)
+    month: int = Field(ge=1, le=12)
+    codes: list[Annotated[str, StringConstraints(min_length=1, max_length=50)]] | None = Field(
+        default=None, max_length=10000)
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=200)
+
+
+def price_row(document: dict) -> dict:
+    price = document.get("history")
+    row = {"id": str(price["_id"]) if price else document["code"],
+           "code": document["code"], "name": document["name"],
+           "base_unit": document.get("baseUnit"), "effective_date": None,
+           "amount": None, "quantity": None, "unit": None, "unit_price": None,
+           "base_unit_price": None, "source": None, "issue": None}
+    if not price:
+        return {**row, "issue": "ไม่มีประวัติราคาในเดือนนี้"}
+    row.update(effective_date=thai_date(price["effectiveAt"]).isoformat(),
+               source=(price.get("source") or {}).get("type"))
+    try:
+        row["unit"] = price["price"]["unitCode"]
+        amount = to_decimal(price["price"]["amount"])
+        quantity = to_decimal(price["price"]["quantity"])
+        base_quantity = to_decimal(price["baseQuantity"])
+        if not all(v.is_finite() for v in (amount, quantity, base_quantity)) or amount < 0 or min(quantity, base_quantity) <= 0:
+            raise ValueError("Invalid price amounts")
+        row.update(amount=plain(amount), quantity=plain(quantity),
+                   unit_price=plain(quantize(amount / quantity)))
+        if price.get("baseUnit") != row["base_unit"]:
+            row["issue"] = "หน่วยฐานของราคาไม่ตรงกับวัตถุดิบ"
+        else:
+            row["base_unit_price"] = plain(quantize(amount / base_quantity))
+    except (KeyError, ValueError, InvalidOperation, TypeError):
+        logger.warning("Invalid material price code=%s effective=%s", row["code"], row["effective_date"])
+        row["issue"] = "ข้อมูลราคาไม่ถูกต้อง"
+    return row
+
+
+@router.get("/ingredients")
+def ingredients(repository: Repository, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return repository.list_material_options()
+
+
+@router.post("/report")
+def report(data: ReportIn, repository: Repository, response: Response):
+    """codes=null: all ingredients; codes=[]: explicitly no ingredients."""
+    start = datetime(data.year, data.month, 1, tzinfo=THAI_TZ)
+    end = datetime(data.year + (data.month == 12), data.month % 12 + 1, 1, tzinfo=THAI_TZ)
+    result = repository.monthly_price_history(start, end, data.codes, data.page, data.page_size)
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": [price_row(row) for row in result["items"]],
+            "total": result["total"], "year": data.year, "month": data.month}

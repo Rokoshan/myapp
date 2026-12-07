@@ -3,6 +3,7 @@ import { Button, Card, Input, Select, Space, Table, Tag, Typography } from 'antd
 import { useState } from 'react'
 import { Link } from 'react-router'
 import type { RecipeSummary, RecipeType } from '../../api/types'
+import { usePermission } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { formatDate, formatDateTime, recipeTypeLabel } from '../../lib/format'
 import { useDebouncedValue } from '../../lib/useDebouncedValue'
@@ -14,6 +15,7 @@ import { CreateRecipeModal } from './CreateRecipeModal'
 type BranchFilter = string | null | undefined
 
 export function RecipeListPage() {
+  const canEdit = usePermission('recipes.edit')
   const [search, setSearch] = useState('')
   const q = useDebouncedValue(search, 300)
   const [recipeType, setRecipeType] = useState<RecipeType | undefined>()
@@ -34,7 +36,7 @@ export function RecipeListPage() {
     <Card
       title="สูตรอาหาร"
       extra={
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+        canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
           สร้างสูตรใหม่
         </Button>
       }

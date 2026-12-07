@@ -1,0 +1,38 @@
+import { ArrowRightOutlined, BookOutlined, ExperimentOutlined, LineChartOutlined, PieChartOutlined } from '@ant-design/icons'
+import { Button, Card, Col, Row, Tag } from 'antd'
+import { Link } from 'react-router'
+import { useUser } from '../auth/sessionStore'
+
+export function PortalPage() {
+  const user = useUser()
+  const modules = [
+    { title: 'Recipes', subtitle: 'สูตรอาหาร', description: 'จัดการสูตร เวอร์ชัน และต้นทุน พร้อมสิทธิ์ตามหน้าที่รับผิดชอบ', path: '/recipes', icon: <BookOutlined />, allowed: user?.permissions.includes('recipes.view') },
+    { title: 'Material Cost', subtitle: 'ราคาวัตถุดิบ', description: 'ดูประวัติราคาต่อหน่วยรายเดือน เลือกวัตถุดิบทั้งหมดหรือเฉพาะรายการ', path: '/material-cost', icon: <LineChartOutlined />, allowed: user?.permissions.includes('material_cost.view') },
+    { title: 'Ingredients', subtitle: 'จัดการวัตถุดิบ · Admin', description: 'เพิ่มวัตถุดิบ บันทึกราคา นำเข้า Excel และจัดการหน่วยสินค้า', path: '/ingredients', icon: <ExperimentOutlined />, allowed: user?.admin },
+    { title: 'Food Cost', subtitle: 'ต้นทุนอาหาร', description: 'เตรียมพื้นที่สำหรับการวิเคราะห์ต้นทุนอาหารและฟังก์ชันใหม่ในอนาคต', icon: <PieChartOutlined />, allowed: false },
+  ]
+  return (
+    <>
+      <section className="portal-hero">
+        <div className="eyebrow">YOUR WORKSPACE</div>
+        <h1>สวัสดี, {user?.username}</h1>
+        <p>เลือกพื้นที่ทำงานของคุณ · ข้อมูลและเครื่องมือที่เข้าถึงได้ตามสิทธิ์</p>
+      </section>
+      <Row gutter={[20, 20]}>
+        {modules.map((module) => (
+          <Col xs={24} md={12} xl={6} key={module.title}>
+            <Card className={`module-card ${module.allowed ? '' : 'module-locked'}`}>
+              <div className="module-icon">{module.icon}</div>
+              <Tag color={module.allowed ? 'green' : 'default'}>{!module.path ? 'เร็ว ๆ นี้' : module.allowed ? 'พร้อมใช้งาน' : 'ยังไม่ได้รับสิทธิ์'}</Tag>
+              <h2>{module.title}</h2><h3>{module.subtitle}</h3>
+              <p>{module.description}</p>
+              {module.allowed && module.path
+                ? <Link to={module.path}><Button type="primary" icon={<ArrowRightOutlined />}>เข้าใช้งาน</Button></Link>
+                : <Button disabled>{module.path ? 'ติดต่อผู้ดูแลเพื่อขอสิทธิ์' : 'Coming soon'}</Button>}
+            </Card>
+          </Col>
+        ))}
+      </Row>
+    </>
+  )
+}

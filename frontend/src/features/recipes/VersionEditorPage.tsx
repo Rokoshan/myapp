@@ -34,6 +34,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { Link, Navigate, useBlocker, useNavigate, useParams } from 'react-router'
 import type { Ingredient, RecipeDetail, RecipeVersion } from '../../api/types'
+import { usePermission } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { errorMessage } from '../../lib/errors'
 import { formatQuantity, recipeTypeLabel, statusLabel } from '../../lib/format'
@@ -71,10 +72,12 @@ export function VersionPage() {
 }
 
 function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: RecipeVersion }) {
+  const canEdit = usePermission('recipes.edit')
+  const canPublish = usePermission('recipes.publish')
   const { message } = App.useApp()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const readOnly = !!version && version.status !== 'DRAFT'
+  const readOnly = !canEdit || (!!version && version.status !== 'DRAFT')
   const outputCode = recipe.output_material_code
 
   const createDraft = useCreateDraft(recipe.id)
@@ -221,23 +224,23 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
         }
         extra={
           readOnly ? (
-            <Button icon={<CopyOutlined />} disabled={hasDraft} loading={copy.isPending} onClick={copyToDraft}>
+            canEdit && <Button icon={<CopyOutlined />} disabled={hasDraft} loading={copy.isPending} onClick={copyToDraft}>
               {hasDraft ? 'มีร่างอยู่แล้ว' : 'คัดลอกเป็นร่างใหม่'}
             </Button>
           ) : (
             <Space wrap>
-              {version && (
+              {version && canPublish && (
                 <Button danger onClick={() => setDiscardOpen(true)}>
                   ยกเลิกร่าง
                 </Button>
               )}
-              <Button
+              {canPublish && <Button
                 disabled={!version || isDirty}
                 title={isDirty ? 'กรุณาบันทึกก่อน Publish' : undefined}
                 onClick={() => setPublishOpen(true)}
               >
                 Publish
-              </Button>
+              </Button>}
               <Button type="primary" icon={<SaveOutlined />} loading={isSubmitting} onClick={save}>
                 บันทึกร่าง
               </Button>
@@ -250,7 +253,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
           <Alert
             type="info"
             showIcon
-            title="เวอร์ชันนี้แก้ไขไม่ได้ หากต้องการเปลี่ยนสูตรให้คัดลอกเป็นร่างใหม่"
+            title={canEdit ? "เวอร์ชันนี้แก้ไขไม่ได้ หากต้องการเปลี่ยนสูตรให้คัดลอกเป็นร่างใหม่" : "คุณมีสิทธิ์ดูสูตรอาหารเท่านั้น"}
             style={{ marginBottom: 16 }}
           />
         )}

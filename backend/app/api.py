@@ -19,13 +19,17 @@ PUT /api/v1/ingredients/{code}/units/{unit} changes a unit's name/factorToBase (
 recalculates baseQuantity of prices in that unit and reprices document rows in that unit (overwriting).
 DELETE /api/v1/ingredients/{code}/units/{unit} removes a non-base unit without prices and resets
 that unit's document costs to 0.
-Recipe costing (RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
+Portal: /api/v1/auth/login, /me, /logout use username/password and an HttpOnly session.
+Portal ingredient writes require admin; recipe permissions are view/edit/publish.
+Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
+Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
 /api/v1/recipe-lookups; see app/recipe_api.py and docs/recipe-costing/README.md.
 """
 
 import logging
 import os
 import secrets
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -34,7 +38,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.security import APIKeyHeader
 from mysql.connector import Error as MySQLError
 from pymongo.errors import ConnectionFailure, DuplicateKeyError, PyMongoError
@@ -50,6 +54,8 @@ from app.api_models import (
     SalesFilters,
 )
 from app.logging_config import configure_logging
+from app.portal_auth import COOKIE, require_permission, router as auth_router
+from app.material_cost_api import router as material_cost_router
 from app.recipe_api import router as recipe_router
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.sales_repository import SalesRepository
@@ -98,11 +104,24 @@ def require_api_key(key: Annotated[str | None, Security(api_key_header)]):
     _check_key(key, "SALES_API_KEY")
 
 
-def require_admin_key(key: Annotated[str | None, Security(api_key_header)]):
+def require_admin_key(request: Request, key: Annotated[str | None, Security(api_key_header)]):
+    if request.cookies.get(COOKIE):
+        require_permission(request, admin=True)
+        return
     _check_key(key, "INGREDIENT_ADMIN_API_KEY")
 
 
-def require_recipe_key(key: Annotated[str | None, Security(api_key_header)]):
+def require_recipe_key(request: Request, key: Annotated[str | None, Security(api_key_header)]):
+    if request.cookies.get(COOKIE):
+        path = request.url.path
+        permission = "recipes.view"
+        if request.method not in ("GET", "HEAD"):
+            if path.endswith(("/publish", "/discard", "/costings")):
+                permission = "recipes.publish"
+            elif not path.endswith(("/cost-preview", "/preview")):
+                permission = "recipes.edit"
+        require_permission(request, permission)
+        return
     _check_key(key, "RECIPE_ADMIN_API_KEY")
 
 
@@ -171,8 +190,11 @@ def _reprice_documents(code: str, effective_date, repository: IngredientReposito
 
 
 @app.get("/admin/ingredients", response_class=FileResponse)
-def ingredient_admin_page():
-    """Public HTML shell only; every action requires INGREDIENT_ADMIN_API_KEY."""
+def ingredient_admin_page(request: Request):
+    """Portal admin page; API keys remain available for server integrations."""
+    if not request.cookies.get(COOKIE):
+        return RedirectResponse("/login", status_code=303)
+    require_permission(request, admin=True)
     return FileResponse(
         Path(__file__).resolve().parent / "templates" / "ingredient_admin.html",
         media_type="text/html",
@@ -471,12 +493,15 @@ def recipe_error(request: Request, exc: RecipeError):
 
 
 # Auth runs before the router's database dependencies.
+app.include_router(auth_router)
+app.include_router(material_cost_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 
 
 @app.exception_handler(MySQLError)
 @app.exception_handler(ConnectionError)
 @app.exception_handler(ConnectionFailure)
+@app.exception_handler(sqlite3.Error)
 def database_error(request: Request, exc: Exception):
     error_id = uuid4().hex
     # Do not expose SQL, credentials, query values or DB exception text to clients.

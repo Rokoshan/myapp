@@ -29,6 +29,10 @@ Nginx ── /api ──▶ FastAPI (app/api.py)
 - Backend เป็นผู้ตรวจสอบสูตร แปลงหน่วย เลือกราคา และคำนวณต้นทุน
 - ใช้ `Decimal` ใน Backend สำหรับการคำนวณ ไม่ใช้ผลคำนวณจาก JavaScript เป็นค่าหลัก
 - React รันบน Ubuntu ผ่าน Docker ได้ โดย Build เป็นไฟล์ Static แล้วให้ Nginx เสิร์ฟ
+- หน้าเว็บใช้ Have a Zeed Portal Login ด้วย Username/Password และ session cookie แบบ HttpOnly
+- กำหนดสิทธิ์รายคน `recipes.view` / `recipes.edit` / `recipes.publish` (เข้าถึงทุกสูตร); จัดการ Ingredients ได้เฉพาะ Admin
+- Material Cost แสดงประวัติราคาวัตถุดิบรายเดือน เลือกทั้งหมดหรือเฉพาะรายการได้ด้วยสิทธิ์ `material_cost.view`
+- การสร้างบัญชีผ่านคำสั่ง, การเก็บบัญชีถาวร และวิธีตั้งค่า HTTPS ดู [Frontend README](../../../frontend/README.md)
 
 ## ประเภทสูตร
 

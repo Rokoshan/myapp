@@ -201,6 +201,39 @@ class IngredientRepository:
         with self.mongo_client.get_database() as db:
             return db[self.ingredients_collection].find_one({'code': code})
 
+    def list_material_options(self) -> list:
+        with self.mongo_client.get_database() as db:
+            return list(db[self.ingredients_collection].find(
+                {}, {'_id': 0, 'code': 1, 'name': 1, 'baseUnit': 1, 'active': 1},
+                sort=[('code', ASCENDING)]))
+
+    def monthly_price_history(self, start: datetime, end: datetime, codes: list | None,
+                              page: int, page_size: int) -> dict:
+        """Include all price changes in Thai month and ingredients without changes."""
+        pipeline = [
+            {'$match': {} if codes is None else {'code': {'$in': list(dict.fromkeys(codes))}}},
+            {'$lookup': {
+                'from': self.prices_collection, 'let': {'code': '$code'},
+                'pipeline': [
+                    {'$match': {'$expr': {'$eq': ['$ingredientCode', '$$code']},
+                                'effectiveAt': {'$gte': start, '$lt': end}}},
+                    {'$sort': {'effectiveAt': 1, 'recordedAt': 1, '_id': 1}},
+                    {'$project': {'price': 1, 'baseQuantity': 1, 'baseUnit': 1,
+                                  'effectiveAt': 1, 'recordedAt': 1, 'source.type': 1}},
+                ], 'as': 'history',
+            }},
+            {'$unwind': {'path': '$history', 'preserveNullAndEmptyArrays': True}},
+            {'$sort': {'code': 1, 'history.effectiveAt': 1, 'history.recordedAt': 1, 'history._id': 1}},
+            {'$facet': {
+                'items': [{'$skip': (page - 1) * page_size}, {'$limit': page_size},
+                          {'$project': {'_id': 0, 'code': 1, 'name': 1, 'baseUnit': 1, 'history': 1}}],
+                'count': [{'$count': 'total'}],
+            }},
+        ]
+        with self.mongo_client.get_database() as db:
+            result = next(db[self.ingredients_collection].aggregate(pipeline))
+        return {'items': result['items'], 'total': result['count'][0]['total'] if result['count'] else 0}
+
     def get_latest_price(self, code: str) -> dict | None:
         with self.mongo_client.get_database() as db:
             return db[self.prices_collection].find_one({'ingredientCode': code}, sort=LATEST_PRICE_SORT)

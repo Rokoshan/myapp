@@ -1,4 +1,4 @@
-import { getApiKey } from '../auth/apiKeyStore'
+import { getUser } from '../auth/sessionStore'
 
 export class ApiError extends Error {
   readonly status: number
@@ -38,8 +38,9 @@ function messageFrom(detail: unknown, fallback: string): string {
 
 async function send(method: string, path: string, options: { query?: Query; body?: unknown; accept?: string }) {
   const headers: Record<string, string> = { Accept: options.accept ?? 'application/json' }
-  const key = getApiKey()
-  if (key) headers['X-API-Key'] = key
+  headers['X-Portal-Request'] = '1'
+  const user = getUser()
+  if (user && method !== 'GET') headers['X-CSRF-Token'] = user.csrf_token
   let body: BodyInit | undefined
   // FormData sets its own multipart Content-Type with the boundary.
   if (options.body instanceof FormData) body = options.body
@@ -48,7 +49,7 @@ async function send(method: string, path: string, options: { query?: Query; body
     body = JSON.stringify(options.body)
   }
 
-  const response = await fetch(buildUrl(path, options.query), { method, headers, body })
+  const response = await fetch(buildUrl(path, options.query), { method, headers, body, credentials: 'same-origin' })
   if (!response.ok) {
     const text = await response.text()
     let data: unknown = text || null

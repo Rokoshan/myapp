@@ -87,10 +87,13 @@ services:
   # Publish through the host's HTTPS reverse proxy, never directly to the internet.
   # Set SALES_API_KEY in .env before starting: docker compose up -d api
   # Interactive API documentation is at /docs; use Authorize with X-API-Key.
-  # Ingredient admin page /admin/ingredients writes MongoDB and needs INGREDIENT_ADMIN_API_KEY in .env.
+  # Have a Zeed Portal accounts: docker compose exec api python -m app.portal_auth set-user <name> --admin
+  # Ingredient admin page /admin/ingredients requires a portal Admin session (API key still works for scripts).
+  # Proxy headers give the login rate limit the real client IP; the API is reachable only via nginx/localhost.
   api:
     image: ghcr.io/rokoshan/pos-sales:1.2.3
-    command: ["python", "-m", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000",
+              "--proxy-headers", "--forwarded-allow-ips", "*"]
     env_file:
       - .env
     environment:
@@ -100,6 +103,10 @@ services:
       MONGO_PORT: "27018"
       INGREDIENT_ADMIN_API_KEY: ${INGREDIENT_ADMIN_API_KEY:-}
       SALES_API_KEY: ${SALES_API_KEY:-}
+      PORTAL_AUTH_DB: /app/data/portal.sqlite3
+      PORTAL_COOKIE_SECURE: ${PORTAL_COOKIE_SECURE:-true}
+    volumes:
+      - portal_data:/app/data
     ports:
       - "127.0.0.1:8000:8001"
     # Chromium renders the weekly orders PDF; the 64 MB default /dev/shm can crash it.
@@ -133,3 +140,4 @@ services:
 volumes:
   mysql_data:
   mongo_data:
+  portal_data:

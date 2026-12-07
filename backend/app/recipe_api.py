@@ -1,6 +1,7 @@
 """Recipe costing API (/api/v1/recipes, /api/v1/recipe-versions, /api/v1/recipe-lookups).
 
-Every endpoint requires X-API-Key = RECIPE_ADMIN_API_KEY (applied in app.api.include_router).
+Every endpoint requires a portal session with recipe permission, or the legacy
+X-API-Key = RECIPE_ADMIN_API_KEY (applied in app.api.include_router).
 Decimals are exact JSON strings. Business-rule errors return {"detail": str | [str]};
 409 means a lock_version / duplicate conflict.
 """
@@ -9,7 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, field_validator
 
 from app.repositories.ingredient_repository import IngredientRepository
@@ -99,6 +100,7 @@ _mongo_client = None
 
 
 def get_recipe_service(
+    request: Request,
     x_recipe_user: Annotated[str | None, Header(max_length=100)] = None,
 ):
     global _mongo_client
@@ -107,8 +109,9 @@ def get_recipe_service(
 
         _mongo_client = MongoClient(keep_open=True)
     with open_connection() as connection:
-        yield RecipeService(RecipeRepository(connection), IngredientRepository(_mongo_client),
-                            (x_recipe_user or "").strip() or "recipe-web")
+        portal_user = getattr(request.state, "portal_user", None)
+        actor = portal_user["username"] if portal_user else (x_recipe_user or "").strip() or "recipe-web"
+        yield RecipeService(RecipeRepository(connection), IngredientRepository(_mongo_client), actor)
 
 
 Service = Annotated[RecipeService, Depends(get_recipe_service)]
