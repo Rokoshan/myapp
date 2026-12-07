@@ -53,6 +53,7 @@ body {
 .material-period-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .material-period-row > span { width: 44px; color: #8a8178; }
 .where-used-button { margin: 4px 0 0 -7px; color: #d65a32; }
+.where-used-button.in-use, .where-used-button.in-use:hover { color: #2f9e44 !important; }
 @media (max-width: 760px) {
   .login-shell { grid-template-columns: 1fr; }
   .login-intro { padding: 24px; display: grid; grid-template-columns: auto 1fr; gap: 16px; align-items: center; }

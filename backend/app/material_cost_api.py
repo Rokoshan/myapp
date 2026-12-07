@@ -113,6 +113,20 @@ def report(data: ReportIn, repository: Repository, response: Response):
     return {"items": [price_row(row) for row in result["items"]], "total": result["total"],
             "year": data.year, "month": data.month, "end_year": data.end_year, "end_month": data.end_month}
 
+class UsedCodesIn(BaseModel):
+    codes: list[Annotated[str, StringConstraints(min_length=1, max_length=50)]] = Field(max_length=200)
+    on: date | None = None
+
+
+@router.post("/where-used")
+def used_codes(data: UsedCodesIn, recipes: Recipes, request: Request, response: Response):
+    """Which of `codes` an active recipe uses on `on` (default today); semi recipes use them directly too."""
+    require_permission(request, "material_cost.view")
+    response.headers["Cache-Control"] = "no-store"
+    used = recipes.materials_in_use(sorted(set(data.codes)), data.on or datetime.now(THAI_TZ).date())
+    return {"used": sorted(used)}
+
+
 @router.get("/where-used/{code}")
 def where_used(code: Annotated[str, StringConstraints(min_length=1, max_length=50)], repository: Repository,
                recipes: Recipes, response: Response, on: date | None = None):

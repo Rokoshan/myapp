@@ -82,6 +82,13 @@ export function MaterialCostPage() {
   const visible = useMemo(() => (options.data ?? []).filter((item) =>
     `${item.code} ${item.name}`.toLocaleLowerCase().includes(search.toLocaleLowerCase())), [options.data, search])
   const rows = report.data?.items
+  const pageCodes = useMemo(() => [...new Set((rows ?? []).map((row) => row.code))].sort(), [rows])
+  const inUse = useQuery({
+    queryKey: ['material-in-use', pageCodes],
+    enabled: canViewRecipes && pageCodes.length > 0,
+    queryFn: () => api.post<{ used: string[] }>('/api/v1/material-cost/where-used', { codes: pageCodes }),
+    select: (data) => new Set(data.used),
+  })
   // Rows arrive sorted by ingredient then oldest price first; merge the ingredient cell of consecutive rows.
   const spans = useMemo(() => (rows ?? []).map((row, i, list) => {
     if (i > 0 && list[i - 1].code === row.code) return 0
@@ -164,7 +171,9 @@ export function MaterialCostPage() {
                         ? <Typography.Link onClick={() => setUsage({ code: row.code, name: row.name })}>{row.name}</Typography.Link>
                         : row.name}</div>
                       <Typography.Text type="secondary">{row.code}</Typography.Text>
-                      {canViewRecipes && <div><Button size="small" type="text" icon={<ApartmentOutlined />} className="where-used-button"
+                      {canViewRecipes && <div><Button size="small" type="text" icon={<ApartmentOutlined />}
+                        className={`where-used-button${inUse.data?.has(row.code) ? ' in-use' : ''}`}
+                        title={inUse.data?.has(row.code) ? 'มีสูตรที่ใช้วัตถุดิบนี้อยู่' : 'ยังไม่มีสูตรที่ใช้วัตถุดิบนี้'}
                         onClick={() => setUsage({ code: row.code, name: row.name })}>ใช้ในสูตร</Button></div>}</> },
                   { title: 'วันที่มีผล', dataIndex: 'effective_date', render: formatDate },
                   { title: 'ราคา (บาท)', dataIndex: 'amount', align: 'right', render: (v: string | null) => formatQuantity(v) },

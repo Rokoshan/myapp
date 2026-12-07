@@ -286,6 +286,18 @@ class RecipeRepository:
             "WHERE r.is_active AND rvm.material_code = %s ORDER BY r.recipe_code",
             (business_date, material_code))
 
+    def materials_in_use(self, material_codes: list[str], business_date: date) -> set[str]:
+        """Codes used by an active recipe's version effective on `business_date`."""
+        if not material_codes:
+            return set()
+        marks = ", ".join(["%s"] * len(material_codes))
+        rows = self._all(
+            "SELECT DISTINCT rvm.material_code FROM recipes r "
+            f"JOIN recipe_versions v ON v.id = {EFFECTIVE_VERSION_ID} "
+            "JOIN recipe_version_materials rvm ON rvm.recipe_version_id = v.id "
+            f"WHERE r.is_active AND rvm.material_code IN ({marks})", (business_date, *material_codes))
+        return {row["material_code"] for row in rows}
+
     def published_versions(self, recipe_id: int) -> list[dict]:
         return self._all(f"SELECT {VERSION_COLUMNS}, formula_json FROM recipe_versions WHERE recipe_id = %s "
                          "AND status = 'PUBLISHED' ORDER BY effective_from", (recipe_id,))

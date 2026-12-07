@@ -178,9 +178,12 @@ class WhereUsedTests(unittest.TestCase):
         save_user("cost", password, False, ["material_cost.view"])
         save_user("both", password, False, ["material_cost.view", "recipes.view"])
 
+        recipes_repo = MagicMock()
+        recipes_repo.materials_in_use.return_value = {"A"}
+
         def recipes(request: Request):
             require_permission(request, "recipes.view")
-            return MagicMock()
+            return recipes_repo
 
         app.dependency_overrides[get_repository] = lambda: MagicMock()
         app.dependency_overrides[get_recipe_repository] = recipes
@@ -196,3 +199,8 @@ class WhereUsedTests(unittest.TestCase):
             self.assertEqual(response.status_code, status, response.text)
         where_used.assert_called_once()
         self.assertEqual(str(where_used.call_args.args[2]), "2026-06-01")
+        response = client.post("/api/v1/material-cost/where-used", json={"codes": ["B", "A", "A"]},
+                               headers={"X-CSRF-Token": client.get("/api/v1/auth/me").json()["csrf_token"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(recipes_repo.materials_in_use.call_args.args[0], ["A", "B"])
+        self.assertEqual(response.json(), {"used": ["A"]})
