@@ -1,15 +1,17 @@
 """Monthly ingredient price history, not purchase or consumption totals."""
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from decimal import InvalidOperation
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.portal_auth import require_permission
 from app.repositories.ingredient_repository import IngredientRepository, THAI_TZ
+from app.repositories.recipe_repository import RecipeRepository, open_connection
+from app.services.material_where_used import WhereUsed
 from app.services.recipe_costing import plain, quantize, thai_date, to_decimal
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,15 @@ def get_repository(request: Request):
 
 
 Repository = Annotated[IngredientRepository, Depends(get_repository)]
+
+
+def get_recipe_repository(request: Request):
+    require_permission(request, "recipes.view")
+    with open_connection() as connection:
+        yield RecipeRepository(connection)
+
+
+Recipes = Annotated[RecipeRepository, Depends(get_recipe_repository)]
 
 
 class ReportIn(BaseModel):
@@ -101,3 +112,13 @@ def report(data: ReportIn, repository: Repository, response: Response):
     response.headers["Cache-Control"] = "no-store"
     return {"items": [price_row(row) for row in result["items"]], "total": result["total"],
             "year": data.year, "month": data.month, "end_year": data.end_year, "end_month": data.end_month}
+
+@router.get("/where-used/{code}")
+def where_used(code: Annotated[str, StringConstraints(min_length=1, max_length=50)], repository: Repository,
+               recipes: Recipes, response: Response, on: date | None = None):
+    """Recipes using `code` in versions effective on `on` (default today, Thai), including through semi recipes."""
+    result = WhereUsed(recipes, repository, on or datetime.now(THAI_TZ).date()).run(code)
+    if result is None:
+        raise HTTPException(404, "ไม่พบวัตถุดิบ")
+    response.headers["Cache-Control"] = "no-store"
+    return result

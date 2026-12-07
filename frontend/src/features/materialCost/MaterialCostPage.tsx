@@ -1,11 +1,13 @@
-import { FilterOutlined } from '@ant-design/icons'
+import { ApartmentOutlined, FilterOutlined } from '@ant-design/icons'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, Button, Card, Checkbox, Col, Input, InputNumber, Radio, Row, Select, Space, Table, Tag, Typography } from 'antd'
 import dayjs from 'dayjs'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api/client'
+import { usePermission } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { formatDate, formatQuantity } from '../../lib/format'
+import { WhereUsedDrawer } from './WhereUsedDrawer'
 
 interface MaterialOption { code: string; name: string; baseUnit: string; active?: boolean }
 interface PriceRow {
@@ -67,6 +69,8 @@ export function MaterialCostPage() {
   const [filter, setFilter] = useState<Filter>({ start: now, end: null, codes: null })
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
+  const [usage, setUsage] = useState<{ code: string; name: string } | null>(null)
+  const canViewRecipes = usePermission('recipes.view')
   const options = useQuery({ queryKey: ['material-options'], queryFn: () => api.get<MaterialOption[]>('/api/v1/material-cost/ingredients') })
   const report = useQuery({
     queryKey: ['material-report', filter, page, pageSize],
@@ -155,7 +159,13 @@ export function MaterialCostPage() {
                   onChange: (p, size) => { setPage(size === pageSize ? p : 1); setPageSize(size) },
                 }} columns={[
                   { title: 'วัตถุดิบ', fixed: 'left', width: 210, onCell: (_, i) => ({ rowSpan: spans[i ?? 0] }),
-                    render: (_, row) => <><div>{row.name}</div><Typography.Text type="secondary">{row.code}</Typography.Text></> },
+                    render: (_, row) => <>
+                      <div>{canViewRecipes
+                        ? <Typography.Link onClick={() => setUsage({ code: row.code, name: row.name })}>{row.name}</Typography.Link>
+                        : row.name}</div>
+                      <Typography.Text type="secondary">{row.code}</Typography.Text>
+                      {canViewRecipes && <div><Button size="small" type="text" icon={<ApartmentOutlined />} className="where-used-button"
+                        onClick={() => setUsage({ code: row.code, name: row.name })}>ใช้ในสูตร</Button></div>}</> },
                   { title: 'วันที่มีผล', dataIndex: 'effective_date', render: formatDate },
                   { title: 'ราคา (บาท)', dataIndex: 'amount', align: 'right', render: (v: string | null) => formatQuantity(v) },
                   { title: 'ต่อจำนวน / หน่วย', render: (_, row) => row.quantity === null ? '-' : `${formatQuantity(row.quantity)} ${row.unit}` },
@@ -168,6 +178,7 @@ export function MaterialCostPage() {
           </Card>
         </Col>
       </Row>
+      <WhereUsedDrawer material={usage} onClose={() => setUsage(null)} />
     </>
   )
 }

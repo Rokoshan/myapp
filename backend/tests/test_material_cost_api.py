@@ -117,3 +117,82 @@ class MaterialCostTests(unittest.TestCase):
                          {"$gte": start, "$lt": end})
         self.assertTrue(pipeline[2]["$unwind"]["preserveNullAndEmptyArrays"])
         self.assertEqual(pipeline[-1]["$facet"]["items"][:2], [{"$skip": 10}, {"$limit": 10}])
+
+
+class WhereUsedTests(unittest.TestCase):
+    """SUGAR (g, 0.1 baht/g) -> SYRUP batch 2 L of SYR (ml) -> TEA menu; branch 02 makes its own SYR."""
+
+    def setUp(self):
+        from datetime import date
+        from app.services.material_where_used import WhereUsed
+
+        def line(code, quantity, unit, factor, base):
+            return {"lineNo": 1, "materialCode": code, "materialName": code, "quantity": quantity,
+                    "unitCode": unit, "factorToBase": factor, "baseUnit": base}
+
+        def recipe(rid, code, output=None, branch=None):
+            return {"id": rid, "recipe_code": code, "recipe_type": "BRANCH" if branch else "CENTRAL_KITCHEN",
+                    "branch_key": branch, "output_material_code": output, "version_id": rid * 10}
+
+        syrup, tea, syrup02, tea02 = (recipe(1, "SYRUP", "SYR"), recipe(2, "TEA"),
+                                      recipe(3, "SYRUP-02", "SYR", "02"), recipe(4, "TEA-02", branch="02"))
+        formulas = {10: [line("SUGAR", "0.5", "KG", "1000", "G")],
+                    20: [line("SYR", "30", "ML", "1", "ML"), line("SUGAR", "5", "G", "1", "G")],
+                    30: [line("WATER", "1", "L", "1", "L")], 40: [line("SYR", "10", "ML", "1", "ML")]}
+        recipes = MagicMock()
+        recipes.effective_users_of.side_effect = lambda code, _: {
+            "SUGAR": [syrup, tea], "SYR": [syrup, tea, syrup02, tea02]}.get(code, [])
+        recipes.get_version.side_effect = lambda vid: {
+            "id": vid, "recipe_name": f"Name {vid}", "version_no": 1, "effective_from": date(2026, 1, 1),
+            "output_quantity": "2", "output_unit_code": "L", "formula_json": {"ingredients": formulas[vid]}}
+        recipes.find_producer.side_effect = lambda code, branch, _: (
+            {"recipe": syrup02 if branch == "02" else syrup} if code == "SYR" else None)
+        ingredients = MagicMock()
+        ingredients.find_ingredients.side_effect = lambda codes: {c: {
+            "SUGAR": {"code": "SUGAR", "name": "Sugar", "baseUnit": "G"},
+            "SYR": {"code": "SYR", "name": "Syrup", "baseUnit": "ML", "units": [{"code": "L", "factorToBase": 1000}]},
+        }[c] for c in codes if c in ("SUGAR", "SYR")}
+        ingredients.get_price_history_by_codes.return_value = {"SUGAR": [{
+            "price": {"amount": Decimal128("100"), "quantity": Decimal128("1"), "unitCode": "KG"},
+            "baseQuantity": Decimal128("1000"), "baseUnit": "G", "effectiveAt": datetime(2026, 1, 1)}]}
+        self.result = WhereUsed(recipes, ingredients, date(2026, 6, 1)).run("SUGAR")
+
+    def test_direct_and_semi_usage_with_base_quantity_and_cost(self):
+        rows = [(r["recipe_code"], [v["recipe_code"] for v in r["via"]], r["used_material_code"],
+                 r["base_quantity"], r["cost"]) for r in self.result["items"]]
+        self.assertEqual(rows, [("SYRUP", [], "SUGAR", "500", "50"), ("TEA", [], "SUGAR", "5", "0.5"),
+                                ("TEA", ["SYRUP"], "SYR", "7.5", "0.75")])
+        self.assertEqual(self.result["base_unit"], "G")
+        self.assertFalse(self.result["truncated"])
+
+    def test_endpoint_requires_both_permissions(self):
+        from app.material_cost_api import get_recipe_repository
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        environment = patch.dict(os.environ, {"PORTAL_AUTH_DB": str(Path(folder.name) / "auth.sqlite3"),
+                                              "PORTAL_COOKIE_SECURE": "false"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        password = "test-password-only-456"
+        save_user("cost", password, False, ["material_cost.view"])
+        save_user("both", password, False, ["material_cost.view", "recipes.view"])
+
+        def recipes(request: Request):
+            require_permission(request, "recipes.view")
+            return MagicMock()
+
+        app.dependency_overrides[get_repository] = lambda: MagicMock()
+        app.dependency_overrides[get_recipe_repository] = recipes
+        self.addCleanup(app.dependency_overrides.clear)
+        client = TestClient(app)
+        self.addCleanup(client.close)
+        for username, status in (("cost", 403), ("both", 200)):
+            client.post("/api/v1/auth/login", json={"username": username, "password": password},
+                        headers={"X-Portal-Request": "1"})
+            with patch("app.material_cost_api.WhereUsed") as where_used:
+                where_used.return_value.run.return_value = {"items": []}
+                response = client.get("/api/v1/material-cost/where-used/SUGAR?on=2026-06-01")
+            self.assertEqual(response.status_code, status, response.text)
+        where_used.assert_called_once()
+        self.assertEqual(str(where_used.call_args.args[2]), "2026-06-01")

@@ -140,6 +140,11 @@ class CostCalculator:
             "is_complete": complete, "lines": result_lines,
         }
 
+    def base_price(self, code: str, branch_key: str | None) -> BasePrice:
+        """Price per base unit of `code` on cost_date, as a formula line would be costed."""
+        self._load([code])
+        return self._base_price(code, branch_key, ())
+
     def _base_price(self, code: str, branch_key: str | None, stack: tuple) -> BasePrice:
         ingredient = self._ingredients.get(code)
         if ingredient is None:
