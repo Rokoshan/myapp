@@ -38,15 +38,15 @@ export function AppLayout() {
         <Link to="/" className="portal-brand"><span className="brand-mark small">HZ</span><span>Have a Zeed <b>Portal</b></span></Link>
         <Space>
           <Tag color={user?.admin ? 'volcano' : 'default'}>{user?.username}{user?.admin ? ' · Admin' : ''}</Tag>
-          <Button icon={<LogoutOutlined />} loading={busy} onClick={() => void logout()}>ออกจากระบบ</Button>
+          <Button icon={<LogoutOutlined />} loading={busy} onClick={() => void logout()}>Log out</Button>
         </Space>
       </Layout.Header>
       <Menu mode="horizontal" selectedKeys={[selected]} className="portal-menu" items={[
         { key: '/', label: <Link to="/">Portal</Link> },
         ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipes', label: <Link to="/recipes">Recipes</Link> }] : []),
-        ...(user?.permissions.includes('recipes.edit') ? [{ key: '/recipe-imports', label: <Link to="/recipe-imports">นำเข้าสูตร</Link> }] : []),
+        ...(user?.permissions.includes('recipes.edit') ? [{ key: '/recipe-imports', label: <Link to="/recipe-imports">Recipe Import</Link> }] : []),
         ...(user?.permissions.includes('material_cost.view') ? [{ key: '/material-cost', label: <Link to="/material-cost">Material Cost</Link> }] : []),
-        ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">จัดการวัตถุดิบ</Link> }] : []),
+        ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">Ingredients</Link> }] : []),
       ]} />
       <Layout.Content className="portal-content"><div style={{ maxWidth: 1400, margin: '0 auto' }}><Outlet /></div></Layout.Content>
       <Layout.Footer style={{ textAlign: 'center', color: '#8a8178' }}>Have a Zeed Portal · Recipes &amp; Cost Management</Layout.Footer>

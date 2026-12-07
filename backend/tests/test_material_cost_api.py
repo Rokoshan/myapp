@@ -56,13 +56,27 @@ class MaterialCostTests(unittest.TestCase):
             response = self.client.post("/api/v1/material-cost/report", json={**body, "codes": codes, "page": 2},
                                         headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json(), {"items": [], "total": 0, "year": 2026, "month": 12})
+            self.assertEqual(response.json(), {"items": [], "total": 0, "year": 2026, "month": 12,
+                                               "end_year": 2026, "end_month": 12})
             self.repository.monthly_price_history.assert_called_with(
                 datetime(2026, 12, 1, tzinfo=THAI_TZ), datetime(2027, 1, 1, tzinfo=THAI_TZ), codes, 2, 50)
         self.assertEqual(self.client.get("/api/v1/material-cost/ingredients").json()[0]["code"], "A")
         for invalid in ({"month": 13}, {"month": 0}, {"year": 0}, {"page_size": 201}):
             self.assertEqual(self.client.post("/api/v1/material-cost/report", json={**body, **invalid},
                                              headers=headers).status_code, 422)
+
+    def test_range_is_inclusive_across_years_and_validated(self):
+        headers = self.login()
+        response = self.client.post("/api/v1/material-cost/report", headers=headers, json={
+            "year": 2025, "month": 11, "end_year": 2026, "end_month": 2})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.repository.monthly_price_history.assert_called_with(
+            datetime(2025, 11, 1, tzinfo=THAI_TZ), datetime(2026, 3, 1, tzinfo=THAI_TZ), None, 1, 50)
+        for invalid in ({"end_year": 2025, "end_month": 10},   # end before start
+                        {"end_year": 2026},                      # end_month missing
+                        {"end_year": 2030, "end_month": 11}):    # 61 months
+            self.assertEqual(self.client.post("/api/v1/material-cost/report", headers=headers, json={
+                "year": 2025, "month": 11, **invalid}).status_code, 422, invalid)
 
     def test_exact_prices_unit_conversion_thai_date_and_missing_prices(self):
         document = {"code": "A", "name": "Material", "baseUnit": "KG", "history": {
@@ -82,7 +96,7 @@ class MaterialCostTests(unittest.TestCase):
         self.assertEqual(price_row(document)["issue"], "ข้อมูลราคาไม่ถูกต้อง")
         missing = price_row({"code": "B", "name": "No prices", "baseUnit": "KG"})
         self.assertIsNone(missing["unit_price"])
-        self.assertEqual(missing["issue"], "ไม่มีประวัติราคาในเดือนนี้")
+        self.assertEqual(missing["issue"], "ไม่มีประวัติราคาในช่วงที่เลือก")
 
     def test_repository_pipeline_bounds_paginates_and_preserves_unpriced_materials(self):
         db = MagicMock()
