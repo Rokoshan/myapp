@@ -36,7 +36,7 @@ export function SessionLoader() {
 export function RequireLogin() {
   const user = useUser()
   const location = useLocation()
-  return user ? <Outlet /> : <Navigate to="/login" replace state={{ from: location.pathname }} />
+  return user ? <Outlet /> : <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
 }
 
 export function RequirePermission({ permission, admin = false }: { permission?: Permission; admin?: boolean }) {

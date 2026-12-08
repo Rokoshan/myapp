@@ -22,6 +22,7 @@ that unit's document costs to 0.
 Portal: /api/v1/auth/login, /me, /logout use username/password and an HttpOnly session.
 Portal ingredient writes require admin; recipe permissions are view/edit/publish.
 Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
+Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-branches; see app/weekly_orders_api.py.
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
 /api/v1/recipe-lookups; see app/recipe_api.py and docs/recipe-costing/README.md.
 """
@@ -57,6 +58,7 @@ from app.logging_config import configure_logging
 from app.portal_auth import COOKIE, require_permission, router as auth_router
 from app.material_cost_api import router as material_cost_router
 from app.recipe_api import router as recipe_router
+from app.weekly_orders_api import router as weekly_orders_router
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.sales_repository import SalesRepository
 from app.services.recipe_service import RecipeError, recost_after_price_change
@@ -495,6 +497,7 @@ def recipe_error(request: Request, exc: RecipeError):
 # Auth runs before the router's database dependencies.
 app.include_router(auth_router)
 app.include_router(material_cost_router)
+app.include_router(weekly_orders_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 
 

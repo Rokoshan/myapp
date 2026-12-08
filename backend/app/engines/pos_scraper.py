@@ -1435,12 +1435,15 @@ class POSScraper(BaseScraper):
         )
 
     async def import_weekly_orders(self, run_id: str, year: int, max_concurrency: int = 5, max_attempts: int = 3,
-                                current_date: date | None = None) -> dict:
+                                current_date: date | None = None,
+                                skipped_branches: set[str] | frozenset[str] = frozenset()) -> dict:
         """Scrape this week's PO documents and import them only when none has an error.
 
-        Returns {'documents': int, 'imported': bool, 'failures': [...]} and never sends email;
-        the scheduled job decides who to notify. An empty document list counts as a failure, and so
-        does each shopinfo branch (except Central Kitchen) without a document this week.
+        Returns {'documents': int, 'imported': bool, 'failures': [...], 'missing_branches': [...] | None}
+        and never sends email; the scheduled job decides who to notify. An empty document list counts
+        as a failure, and so does each shopinfo branch (except Central Kitchen and skipped_branches,
+        which an admin confirmed as not ordering) without a document this week. missing_branches lists
+        branches without a document that are not skipped (None when no document was found at all).
         """
         async def weekly_order_import(href: str, sem: asyncio.Semaphore):
             item_code = [
@@ -1627,6 +1630,7 @@ class POSScraper(BaseScraper):
         results = await asyncio.gather(*tasks, return_exceptions=False)
 
         successes, failures = [], []
+        missing_branches = None
         for href, result, exc in results:
             if exc is not None:
                 failures.append({
@@ -1655,10 +1659,14 @@ class POSScraper(BaseScraper):
             ordered = {
                 str(r['order_branch']).strip() for r in successes + failures if r.get('order_branch')
             }
-            for branch in sorted(expected - ordered):
+            skipped = (expected & set(skipped_branches)) - ordered
+            if skipped:
+                logger.info("Weekly orders branches skipped by admin run_id=%s branches=%s", run_id, sorted(skipped))
+            missing_branches = sorted(expected - ordered - skipped)
+            for branch in missing_branches:
                 failures.append({
                     'href': None, 'document_no': None, 'order_branch': branch,
-                    'order_date': None, 'delivery_date': None,
+                    'order_date': None, 'delivery_date': None, 'reason': 'missing_branch',
                     'error_message': (f"ไม่พบเอกสารสั่งซื้อของสาขานี้ในสัปดาห์ที่มีวันที่ {current_date:%d/%m/%Y} "
                                     f"(ต้องครบ {len(expected)} สาขา ไม่รวม {EXCLUDED_REPORT_BRANCH})"),
                 })
@@ -1683,12 +1691,14 @@ class POSScraper(BaseScraper):
         )
         return {
             'documents': len(results), 'imported': not failures,
-            'failures': failures, 'base_url': self.page.url,
+            'failures': failures, 'base_url': self.page.url, 'missing_branches': missing_branches,
         }
 
     @staticmethod
     def _weekly_order_error_email(failures: list, base_url: str,
-                                note: str = "กรุณาแก้ไขเอกสารใน POS แล้วรันการนำเข้าอีกครั้ง") -> tuple[str, str, str]:
+                                note: str = "กรุณาแก้ไขเอกสารใน POS แล้วรันการนำเข้าอีกครั้ง",
+                                respond_url: str | None = None) -> tuple[str, str, str]:
+        """respond_url (portal page for missing branches) adds wait/skip buttons for admins."""
         def fmt(value):
             return value.strftime('%d/%m/%Y') if isinstance(value, date) else (value or '-')
 
@@ -1714,12 +1724,29 @@ class POSScraper(BaseScraper):
             )
         lines += ["", note]
         headers = ['#', 'เลขที่เอกสาร', 'สาขา', 'วันที่สั่ง', 'วันที่จัดส่ง', 'ปัญหา', 'ลิงก์']
+        respond_html = ""
+        if respond_url and any(f.get('reason') == 'missing_branch' for f in failures):
+            separator = '&' if '?' in respond_url else '?'
+            wait_url, skip_url = f"{respond_url}{separator}action=wait", f"{respond_url}{separator}action=skip"
+            lines += [
+                "", "กรณีสาขาไม่ได้สั่ง (เฉพาะผู้ดูแลระบบ เข้าสู่ระบบ Portal):",
+                f"- รอสาขาสั่ง: {wait_url}",
+                f"- ยืนยันว่าสาขาไม่สั่งจริง แล้วดึงข้อมูลในรอบถัดไป: {skip_url}",
+            ]
+            button = ("display:inline-block;padding:10px 18px;margin:4px 8px 4px 0;border-radius:6px;"
+                      "color:#fff;text-decoration:none;font-weight:bold;background:")
+            respond_html = (
+                "<p><b>กรณีสาขาไม่ได้สั่ง</b> (เฉพาะผู้ดูแลระบบ ต้องเข้าสู่ระบบ Portal และกดยืนยันอีกครั้ง)</p><p>"
+                f'<a href="{html_lib.escape(wait_url)}" style="{button}#6b7280">รอสาขาสั่ง</a>'
+                f'<a href="{html_lib.escape(skip_url)}" style="{button}#16a34a">ยืนยันสาขาไม่สั่ง</a></p>'
+                "<p>ยืนยันแล้วระบบจะข้ามสาขาที่เลือกและดึงข้อมูลในรอบถัดไป (ภายในประมาณ 2 ชั่วโมง)</p>"
+            )
         html_body = (
             "<p>พบเอกสารสั่งซื้อที่ต้องแก้ไข ดังนี้</p>"
             '<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse">'
             "<tr>" + "".join(f"<th>{header}</th>" for header in headers) + "</tr>"
             + "".join(html_rows) + "</table>"
-            f"<p>{html_lib.escape(note)}</p>"
+            f"<p>{html_lib.escape(note)}</p>" + respond_html
         )
         return subject, "\n".join(lines), html_body
 

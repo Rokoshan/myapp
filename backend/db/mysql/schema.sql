@@ -171,6 +171,17 @@ CREATE TABLE IF NOT EXISTS weekly_order_runs (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Branches without an order in the latest weekly attempt; an admin may mark one skipped
+-- (intentionally not ordering) so the next attempt imports without it. Asia/Bangkok times.
+CREATE TABLE IF NOT EXISTS weekly_order_missing_branches (
+    delivery_week_start DATE NOT NULL,
+    branch VARCHAR(25) NOT NULL,
+    detected_at DATETIME NOT NULL,
+    skipped_by VARCHAR(64) NULL,
+    skipped_at DATETIME NULL,
+    PRIMARY KEY (delivery_week_start, branch)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS ending_template (
     material_code VARCHAR(15) NOT NULL,
     material_name VARCHAR(255) NOT NULL,

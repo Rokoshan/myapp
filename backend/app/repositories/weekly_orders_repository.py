@@ -1,7 +1,7 @@
 """Read-only delivery reports; quantities remain decimal strings in the API."""
 
 import calendar
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from pydantic import BaseModel
@@ -59,6 +59,9 @@ class WeeklyOrderRunsRepository:
 
     status: pending (not imported yet) -> imported (data saved, report not sent) -> completed.
     failed means the last allowed attempt of the week did not import.
+    weekly_order_missing_branches keeps branches without an order in the latest attempt; an admin
+    may mark them skipped (intentionally not ordering) so later attempts import without them.
+    Times are stored as Asia/Bangkok local DATETIME values.
     """
 
     LOCK_NAME = "pos_weekly_order_job"
@@ -73,6 +76,16 @@ class WeeklyOrderRunsRepository:
         " updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
     )
+    CREATE_MISSING_BRANCHES_TABLE = (
+        "CREATE TABLE IF NOT EXISTS weekly_order_missing_branches ("
+        " delivery_week_start DATE NOT NULL,"
+        " branch VARCHAR(25) NOT NULL,"
+        " detected_at DATETIME NOT NULL,"
+        " skipped_by VARCHAR(64) NULL,"
+        " skipped_at DATETIME NULL,"
+        " PRIMARY KEY (delivery_week_start, branch)"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    )
 
     def __init__(self, client):
         self.client = client
@@ -80,6 +93,45 @@ class WeeklyOrderRunsRepository:
     def ensure_table(self) -> None:
         with self.client.get_cursor() as cursor:
             cursor.execute(self.CREATE_TABLE)
+            cursor.execute(self.CREATE_MISSING_BRANCHES_TABLE)
+
+    def record_missing_branches(self, week_start: date, branches: list[str], detected_at: datetime) -> None:
+        """Keep unskipped rows equal to `branches`; skipped rows stay as the admin's decision."""
+        with self.client.get_cursor() as cursor:
+            placeholders = ", ".join(["%s"] * len(branches))
+            cursor.execute(
+                "DELETE FROM weekly_order_missing_branches WHERE delivery_week_start = %s AND skipped_by IS NULL"
+                + (f" AND branch NOT IN ({placeholders})" if branches else ""),
+                (week_start, *branches),
+            )
+            if branches:
+                cursor.executemany(
+                    "INSERT IGNORE INTO weekly_order_missing_branches (delivery_week_start, branch, detected_at) "
+                    "VALUES (%s, %s, %s)",
+                    [(week_start, branch, detected_at) for branch in branches],
+                )
+
+    def missing_branches(self, week_start: date) -> list[dict]:
+        with self.client.get_cursor() as cursor:
+            cursor.execute(
+                "SELECT branch, detected_at, skipped_by, skipped_at FROM weekly_order_missing_branches "
+                "WHERE delivery_week_start = %s ORDER BY branch",
+                (week_start,),
+            )
+            return cursor.fetchall()
+
+    def skipped_branches(self, week_start: date) -> set[str]:
+        return {row["branch"] for row in self.missing_branches(week_start) if row["skipped_by"]}
+
+    def set_skipped(self, week_start: date, branches: list[str], username: str | None,
+                    at: datetime | None) -> None:
+        """Mark branches skipped by `username`, or back to waiting when username is None."""
+        with self.client.get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE weekly_order_missing_branches SET skipped_by = %s, skipped_at = %s "
+                f"WHERE delivery_week_start = %s AND branch IN ({', '.join(['%s'] * len(branches))})",
+                (username, at if username else None, week_start, *branches),
+            )
 
     def status(self, week_start: date) -> str | None:
         with self.client.get_cursor() as cursor:

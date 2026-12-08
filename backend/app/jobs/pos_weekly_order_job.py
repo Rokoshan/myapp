@@ -5,6 +5,9 @@ Cron starts this every 2 hours; the job itself decides whether there is work to 
 - Scrapes this week's POS purchase orders. If any document has an error, none exist, or any
   shopinfo branch (except Central Kitchen) has no document, nothing is imported, the errors are
   emailed to WEEKLY_ORDERS_ERROR_TO and the next cron run retries.
+- Branches without a document are saved in weekly_order_missing_branches. When PORTAL_URL is set,
+  the error email links admins to /weekly-orders/missing-branches (wait, or confirm the branch is
+  not ordering). Confirmed branches are not required from the next run on; nothing runs immediately.
 - When every document is valid, all are imported into weekly_orders, the Monday-Saturday
   delivery report for next week is emailed as PDF to WEEKLY_ORDERS_REPORT_TO, and the week is
   marked completed, so later runs do nothing until next Wednesday.
@@ -18,6 +21,7 @@ Manual run (ignores the day/time window and a failed week): python -m app.jobs.p
 import argparse
 import asyncio
 import logging
+import os
 from datetime import date, datetime, time, timedelta
 from time import perf_counter
 from uuid import uuid4
@@ -68,19 +72,26 @@ def _retry_note(now: datetime) -> str:
             "กรุณาแก้ไขเอกสารใน POS ก่อนเวลาดังกล่าว ยังไม่มีการนำเข้าข้อมูลใดๆ จนกว่าจะไม่พบ error")
 
 
+def _respond_url(week_start: date) -> str | None:
+    portal = os.environ.get("PORTAL_URL", "").strip().rstrip("/")
+    return f"{portal}/weekly-orders/missing-branches?week={week_start.isoformat()}" if portal else None
+
+
 def _send(receivers_env: str, subject: str, body: str, html_body: str | None = None, attachments=None) -> None:
     from app.services.sending_email import EmailSender, recipients_from_env
 
     EmailSender(recipients_from_env(receivers_env)).send_email(subject, body, html_body, attachments=attachments)
 
 
-async def _scrape_and_import(now: datetime, run_id: str, concurrency: int, headless: bool) -> dict:
+async def _scrape_and_import(now: datetime, run_id: str, concurrency: int, headless: bool,
+                             skipped_branches: set[str]) -> dict:
     from app.engines.pos_scraper import POSScraper
 
     scraper = POSScraper(headless=headless, import_location='inventory')
     try:
         return await scraper.import_weekly_orders(
             run_id=run_id, year=now.year, max_concurrency=concurrency, current_date=now.date(),
+            skipped_branches=skipped_branches,
         )
     finally:
         try:
@@ -141,7 +152,8 @@ async def main(now: datetime | None = None, force: bool = False, max_concurrency
         if status != "imported":
             final = next_attempt(now) is None
             try:
-                result = await _scrape_and_import(now, run_id, max_concurrency, headless)
+                result = await _scrape_and_import(now, run_id, max_concurrency, headless,
+                                                  runs.skipped_branches(week_start))
             except Exception as exc:
                 logger.exception("POS weekly orders scraping failed run_id=%s", run_id)
                 runs.record_attempt(week_start, "failed" if final else "pending", f"{type(exc).__name__}: {exc}")
@@ -154,6 +166,8 @@ async def main(now: datetime | None = None, force: bool = False, max_concurrency
                     logger.exception("Weekly orders system error email failed run_id=%s", run_id)
                 raise
 
+            if result.get("missing_branches") is not None:
+                runs.record_missing_branches(week_start, result["missing_branches"], now.replace(tzinfo=None))
             if not result["imported"]:
                 from app.engines.pos_scraper import POSScraper
 
@@ -162,6 +176,7 @@ async def main(now: datetime | None = None, force: bool = False, max_concurrency
                                     "; ".join(f.get("error_message") or "-" for f in failures))
                 subject, body, html_body = POSScraper._weekly_order_error_email(
                     failures, base_url=result.get("base_url") or "", note=_retry_note(now),
+                    respond_url=None if final else _respond_url(week_start),
                 )
                 await asyncio.to_thread(_send, "WEEKLY_ORDERS_ERROR_TO", subject, body, html_body)
                 logger.warning("POS weekly orders job waiting for fixes run_id=%s errors=%d final=%s "

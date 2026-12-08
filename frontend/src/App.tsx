@@ -10,6 +10,7 @@ import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
 import { RecipeImportPage } from './features/recipes/RecipeImportPage'
 import { RecipeListPage } from './features/recipes/RecipeListPage'
 import { NewVersionPage, VersionPage } from './features/recipes/VersionEditorPage'
+import { WeeklyOrderMissingBranchesPage } from './features/weeklyOrders/WeeklyOrderMissingBranchesPage'
 
 function NotFound() {
   return (
@@ -48,6 +49,7 @@ const router = createBrowserRouter([
           ] },
           { element: <RequirePermission admin />, children: [
             { path: 'ingredients', element: <IngredientAdminPage /> },
+            { path: 'weekly-orders/missing-branches', element: <WeeklyOrderMissingBranchesPage /> },
           ] },
           { path: '*', element: <NotFound /> },
         ] },
