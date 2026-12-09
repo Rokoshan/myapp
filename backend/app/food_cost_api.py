@@ -1,0 +1,255 @@
+"""Food Cost page API (portal permission food_cost.view plus the matching data scope).
+
+GET /api/v1/food-cost/central-kitchen: active central kitchen recipes with the version effective today,
+    the latest stored costing (cost per batch and per output unit) and the cost converted to every unit the
+    output material is recorded in on document_transactions.
+GET /api/v1/food-cost/branch?year=&month=&shop=: menus of the month's product snapshot grouped by
+    group_name -> department_name; menus whose product_code equals a branch recipe_code show the current
+    costing, the eat-in price, food cost % and the cost of the quantity sold (all branches, or one selling
+    branch via shop = shopinfo.branchkey). Groups, departments and the whole list carry a sales-weighted
+    average food cost %. Branch recipes outside the catalog whose code starts with BH (central kitchen
+    materials) are returned as material_recipes with costs per document_transactions unit. Menus sold that
+    month without a recipe are listed separately; BH codes outside the catalog go to branch_materials.
+Decimals are exact JSON strings.
+"""
+
+from collections import defaultdict
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+
+from app.portal_auth import SCOPE_BRANCH, SCOPE_CK, require_permission
+from app.repositories.food_cost_repository import FoodCostRepository
+from app.repositories.ingredient_repository import IngredientRepository
+from app.repositories.recipe_repository import open_connection
+from app.services.recipe_costing import find_unit, quantize, to_decimal
+from app.services.recipe_service import thai_today
+
+router = APIRouter(prefix="/api/v1/food-cost", tags=["food-cost"])
+NOT_IN_CATALOG = "ไม่อยู่ในรายการสินค้า"
+MATERIAL_PREFIX = "BH"
+_mongo_client = None
+
+
+def _authorize(request: Request, scope: str) -> None:
+    user = require_permission(request, "food_cost.view")
+    if scope not in user["permissions"]:
+        raise HTTPException(403, "ไม่มีสิทธิ์เข้าถึงข้อมูลของ" + ("ครัวกลาง" if scope == SCOPE_CK else "สาขา"))
+
+
+def _ingredients() -> IngredientRepository:
+    global _mongo_client
+    if _mongo_client is None:
+        from app.db import MongoClient
+
+        _mongo_client = MongoClient(keep_open=True)
+    return IngredientRepository(_mongo_client)
+
+
+def _decimal(value) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    try:
+        return to_decimal(value)
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _json(value):
+    if isinstance(value, Decimal):
+        text = format(value.normalize(), "f")
+        return "0" if text in ("-0", "") else text
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json(item) for item in value]
+    return value
+
+
+def food_cost_percent(unit_cost: Decimal | None, price: Decimal | None) -> Decimal | None:
+    if unit_cost is None or not price:
+        return None
+    return (unit_cost / price * 100).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
+def average_food_cost(items: list[dict]) -> dict:
+    """Sales-weighted food cost % = sum(unit_cost x sold) / sum(price_eat_in x sold) over menus with
+    a cost, an eat-in price and sales in the month; sold_cost / sold_amount total every menu with a cost and sales."""
+    cost = price = sold_cost = sold_amount = Decimal(0)
+    counted = 0
+    for item in items:
+        unit_cost, unit_price = item.get("unit_cost"), item.get("price_eat_in")
+        sold = _decimal(item.get("sold_quantity"))
+        if unit_cost is None or not sold or sold <= 0:
+            continue
+        sold_cost += to_decimal(unit_cost) * sold
+        sold_amount += _decimal(item.get("sold_amount")) or 0
+        if not unit_price:
+            continue
+        cost += to_decimal(unit_cost) * sold
+        price += unit_price * sold
+        counted += 1
+    return {"average_food_cost_percent": food_cost_percent(cost, price) if counted else None,
+            "average_item_count": counted, "sold_cost": quantize(sold_cost), "sold_amount": sold_amount}
+
+
+def _recipe_row(row: dict) -> dict:
+    return {key: row[key] for key in (
+        "recipe_id", "recipe_code", "recipe_name", "branch_key", "output_material_code", "version_id",
+        "version_no", "effective_from", "draft_version_id", "updated_at", "cost_date", "total_cost",
+        "unit_cost", "output_quantity", "output_unit_code")}
+
+
+def _with_document_units(repo: FoodCostRepository, rows: list[dict]) -> list[dict]:
+    """Recipe cost rows plus the cost converted to every unit the output material has on document_transactions."""
+    units = repo.document_units(sorted({row["output_material_code"] for row in rows if row["output_material_code"]}))
+    by_material = defaultdict(list)
+    for unit in units:
+        by_material[unit["material_code"]].append(unit)
+    ingredients = _ingredients().find_ingredients(list(by_material)) if by_material else {}
+    items = []
+    for row in rows:
+        item = _recipe_row(row)
+        material = row["output_material_code"]
+        ingredient = ingredients.get(material)
+        output_unit = find_unit(ingredient, row["output_unit_code"]) if ingredient and row["unit_cost"] is not None \
+            else None
+        item["document_units"] = []
+        for unit in by_material.get(material, []):
+            doc_unit = find_unit(ingredient, unit["material_unit"]) if ingredient else None
+            cost = None
+            if output_unit and doc_unit and output_unit[2]:
+                cost = quantize(to_decimal(row["unit_cost"]) / output_unit[2] * doc_unit[2])
+            item["document_units"].append({
+                "unit": unit["material_unit"], "unit_code": doc_unit[0] if doc_unit else None,
+                "unit_cost": cost, "rows": unit["rows_count"], "last_date": unit["last_date"]})
+        items.append(item)
+    return items
+
+
+@router.get("/central-kitchen")
+def central_kitchen(request: Request, response: Response):
+    _authorize(request, SCOPE_CK)
+    today = thai_today()
+    with open_connection() as connection:
+        repo = FoodCostRepository(connection)
+        items = _with_document_units(repo, repo.recipe_costs("CENTRAL_KITCHEN", today))
+    response.headers["Cache-Control"] = "no-store"
+    return _json({"cost_date": today, "items": items})
+
+
+def _month_range(year: int, month: int) -> tuple[date, date]:
+    start = date(year, month, 1)
+    return start, date(year + (month == 12), month % 12 + 1, 1)
+
+
+def _group_items(items: list[dict]) -> list[dict]:
+    groups: dict = {}
+    for item in items:
+        group = groups.setdefault(item["group_name"], {"group_name": item["group_name"], "departments": {}})
+        department = group["departments"].setdefault(
+            item["department_name"], {"department_name": item["department_name"], "items": []})
+        department["items"].append(item)
+    result = []
+    for group in groups.values():
+        departments = sorted(group["departments"].values(), key=lambda d: d["department_name"])
+        for department in departments:
+            department["items"].sort(key=lambda i: i["product_code"])
+            department.update(average_food_cost(department["items"]))
+        result.append({"group_name": group["group_name"], "item_count": sum(len(d["items"]) for d in departments),
+                       **average_food_cost([i for d in departments for i in d["items"]]),
+                       "departments": departments})
+    # Products missing from the snapshot go last.
+    return sorted(result, key=lambda g: (g["group_name"] == NOT_IN_CATALOG, g["group_name"]))
+
+
+@router.get("/branch")
+def branch(
+    request: Request,
+    response: Response,
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+    month: Annotated[int | None, Query(ge=1, le=12)] = None,
+    shop: Annotated[str | None, Query(description="shopinfo.branchkey; sales of that branch only")] = None,
+):
+    """Menus of the month (default latest snapshot month); an older snapshot is used if the month has none."""
+    _authorize(request, SCOPE_BRANCH)
+    if (year is None) != (month is None):
+        raise HTTPException(422, "ต้องระบุ year และ month พร้อมกัน")
+    shop = (shop or "").strip() or None
+    today = thai_today()
+    with open_connection() as connection:
+        repo = FoodCostRepository(connection)
+        shops = repo.sales_shops()
+        if shop and shop not in {s["branch_key"] for s in shops}:
+            raise HTTPException(404, f"ไม่พบสาขา {shop}")
+        months = repo.snapshot_months()
+        if year is None:
+            latest = months[0] if months else {"year": today.year, "month": today.month}
+            year, month = latest["year"], latest["month"]
+        snapshot = next((m for m in months if (m["year"], m["month"]) <= (year, month)), None)
+        products = repo.snapshot_products(snapshot["year"], snapshot["month"]) if snapshot else []
+        recipes = repo.recipe_costs("BRANCH", today)
+        sales = {row["product_code"]: row for row in repo.monthly_sales(*_month_range(year, month), shop)}
+
+    catalog = {str(p["product_code"]).strip(): p for p in products}
+
+    def placement(code: str, fallback_name: str | None) -> dict:
+        product = catalog.get(code)
+        if product is None:
+            return {"product_code": code, "product_name": fallback_name, "group_name": NOT_IN_CATALOG,
+                    "department_name": NOT_IN_CATALOG, "price_eat_in": None, "price_take_away": None}
+        return {"product_code": code, "product_name": product.get("product_name") or fallback_name,
+                "group_name": product.get("group_name") or "-", "department_name": product.get("department_name") or "-",
+                "price_eat_in": _decimal(product.get("price_eat_in")),
+                "price_take_away": _decimal(product.get("price_take_away"))}
+
+    def sold(code: str) -> dict:
+        row = sales.get(code)
+        return {"sold_quantity": row["quantity"] if row else None, "sold_amount": row["amount"] if row else None}
+
+    def is_material(item: dict) -> bool:
+        # Codes outside the product catalog starting with BH are central kitchen materials sold to branches.
+        return item["group_name"] == NOT_IN_CATALOG and item["product_code"].upper().startswith(MATERIAL_PREFIX)
+
+    with_recipe, material_rows = [], []
+    recipe_codes = set()
+    for row in recipes:
+        code = row["recipe_code"]
+        recipe_codes.add(code)
+        item = placement(code, row["recipe_name"])
+        if is_material(item):
+            material_rows.append(row)
+            continue
+        unit_cost = None if row["unit_cost"] is None else to_decimal(row["unit_cost"])
+        sold_row = sold(code)
+        sold_quantity = sold_row["sold_quantity"]
+        with_recipe.append({**item, **_recipe_row(row), **sold_row,
+                            "sold_cost": quantize(unit_cost * to_decimal(sold_quantity))
+                            if unit_cost is not None and sold_quantity else None,
+                            "food_cost_percent": food_cost_percent(unit_cost, item["price_eat_in"])})
+    without_recipe, branch_materials = [], []
+    for code, row in sales.items():
+        if not code or code in recipe_codes:
+            continue
+        item = {**placement(code, row["product_name"]), **sold(code)}
+        (branch_materials if is_material(item) else without_recipe).append(item)
+    branch_materials.sort(key=lambda i: i["product_code"])
+    material_recipes = []
+    if material_rows:
+        with open_connection() as connection:
+            material_recipes = _with_document_units(FoodCostRepository(connection), material_rows)
+
+    response.headers["Cache-Control"] = "no-store"
+    return _json({
+        "year": year, "month": month, "cost_date": today,
+        "snapshot": snapshot, "months": months, "shops": shops, "shop": shop,
+        "groups": _group_items(with_recipe), "recipe_count": len(with_recipe),
+        **average_food_cost(with_recipe),
+        "material_recipes": material_recipes,
+        "without_recipe": _group_items(without_recipe), "without_recipe_count": len(without_recipe),
+        "branch_materials": branch_materials,
+    })

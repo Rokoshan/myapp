@@ -111,8 +111,10 @@ class RecipeRepository:
     # --- recipes --------------------------------------------------------------------------------
 
     def list_recipes(self, *, today: date, q: str | None, recipe_type: str | None, branch_key: str | None,
-                     active: bool | None, page: int, page_size: int) -> tuple[list[dict], int]:
-        """branch_key: None = all, '' = standard (no branch), else that branch only."""
+                     active: bool | None, page: int, page_size: int,
+                     status: str | None = None) -> tuple[list[dict], int]:
+        """branch_key: None = all, '' = standard (no branch), else that branch only.
+        status: DRAFT = has an open draft; COMPLETE = no draft and at least one published version."""
         conditions, params = [], []
         if q:
             pattern = f"%{_escape_like(q)}%"
@@ -129,6 +131,12 @@ class RecipeRepository:
         if active is not None:
             conditions.append("r.is_active = %s")
             params.append(active)
+        has_draft = "EXISTS (SELECT 1 FROM recipe_versions sd WHERE sd.draft_recipe_id = r.id)"
+        if status == "DRAFT":
+            conditions.append(has_draft)
+        elif status == "COMPLETE":
+            conditions.append(f"NOT {has_draft} AND EXISTS (SELECT 1 FROM recipe_versions sp "
+                              "WHERE sp.recipe_id = r.id AND sp.status = 'PUBLISHED')")
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         total = self._one(f"SELECT COUNT(*) AS total FROM recipes r {where}", params)["total"]
         rows = self._all(

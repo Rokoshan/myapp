@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.portal_auth import require_permission
+from app.portal_auth import allowed_recipe_types, require_permission
 from app.repositories.ingredient_repository import IngredientRepository, THAI_TZ
 from app.repositories.recipe_repository import RecipeRepository, open_connection
 from app.services.material_where_used import WhereUsed
@@ -129,10 +129,13 @@ def used_codes(data: UsedCodesIn, recipes: Recipes, request: Request, response: 
 
 @router.get("/where-used/{code}")
 def where_used(code: Annotated[str, StringConstraints(min_length=1, max_length=50)], repository: Repository,
-               recipes: Recipes, response: Response, on: date | None = None):
-    """Recipes using `code` in versions effective on `on` (default today, Thai), including through semi recipes."""
+               recipes: Recipes, request: Request, response: Response, on: date | None = None):
+    """Recipes using `code` in versions effective on `on` (default today, Thai), including through semi recipes.
+    Only recipe types within the user's scopes are listed."""
     result = WhereUsed(recipes, repository, on or datetime.now(THAI_TZ).date()).run(code)
     if result is None:
         raise HTTPException(404, "ไม่พบวัตถุดิบ")
+    allowed = allowed_recipe_types(getattr(request.state, "portal_user", None))
+    result["items"] = [item for item in result["items"] if item["recipe_type"] in allowed]
     response.headers["Cache-Control"] = "no-store"
     return result

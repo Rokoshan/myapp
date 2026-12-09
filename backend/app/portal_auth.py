@@ -21,7 +21,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["portal"])
 COOKIE = "zeed_session"
 SESSION_SECONDS = 8 * 60 * 60
-PERMISSIONS = {"recipes.view", "recipes.edit", "recipes.publish", "material_cost.view"}
+SCOPE_CK = "scope.central_kitchen"
+SCOPE_BRANCH = "scope.branch"
+SCOPES = {SCOPE_CK: "CENTRAL_KITCHEN", SCOPE_BRANCH: "BRANCH"}
+PERMISSIONS = {"recipes.view", "recipes.edit", "recipes.publish", "material_cost.view", "food_cost.view",
+               *SCOPES}
+
+
+def with_default_scopes(values: set[str]) -> set[str]:
+    """Accounts without any data scope (including legacy accounts) see both Central Kitchen and Branch data."""
+    return values if values & SCOPES.keys() else values | SCOPES.keys()
 
 
 def normalize_permissions(permissions: list[str]) -> list[str]:
@@ -32,7 +41,14 @@ def normalize_permissions(permissions: list[str]) -> list[str]:
         values.add("recipes.edit")
     if "recipes.edit" in values:
         values.add("recipes.view")
-    return sorted(values)
+    return sorted(with_default_scopes(values))
+
+
+def allowed_recipe_types(user: dict | None) -> set[str]:
+    """Recipe types the caller may access; API-key callers (no portal user) may access all."""
+    if user is None:
+        return set(SCOPES.values())
+    return {recipe_type for scope, recipe_type in SCOPES.items() if scope in user["permissions"]}
 
 
 @contextmanager
@@ -84,8 +100,8 @@ def save_user(username: str, password: str, admin: bool, permissions: list[str])
 
 
 def public_user(row) -> dict:
-    return {"username": row["username"], "admin": bool(row["admin"]),
-            "permissions": sorted(PERMISSIONS) if row["admin"] else json.loads(row["permissions"])}
+    permissions = PERMISSIONS if row["admin"] else with_default_scopes(set(json.loads(row["permissions"])))
+    return {"username": row["username"], "admin": bool(row["admin"]), "permissions": sorted(permissions)}
 
 
 def current_session(request: Request) -> dict:
@@ -190,6 +206,97 @@ def logout(request: Request, response: Response, user: Annotated[dict, Depends(c
         db.commit()
     response.delete_cookie(COOKIE, path="/", samesite="strict")
     response.headers["Cache-Control"] = "no-store"
+
+
+users_router = APIRouter(prefix="/api/v1/admin/users", tags=["portal"])
+
+
+def require_admin(request: Request) -> dict:
+    return require_permission(request, admin=True)
+
+
+def account(row) -> dict:
+    return {"username": row["username"], "admin": bool(row["admin"]), "active": bool(row["active"]),
+            "permissions": sorted(with_default_scopes(set(json.loads(row["permissions"]))))}
+
+
+class UserIn(BaseModel):
+    admin: bool = False
+    active: bool = True
+    permissions: list[str] = Field(default_factory=list, max_length=len(PERMISSIONS))
+    password: str | None = Field(default=None, max_length=256)
+
+
+class NewUserIn(UserIn):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    password: str = Field(min_length=12, max_length=256)
+
+
+@users_router.get("")
+def list_users(response: Response, _: Annotated[dict, Depends(require_admin)]):
+    response.headers["Cache-Control"] = "no-store"
+    with database() as db:
+        return [account(row) for row in db.execute("SELECT * FROM users ORDER BY username")]
+
+
+@users_router.post("", status_code=201)
+def create_user(data: NewUserIn, user: Annotated[dict, Depends(require_admin)]):
+    username = data.username.lower()
+    with database() as db:
+        if db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+            raise HTTPException(409, "มีผู้ใช้นี้อยู่แล้ว")
+    try:
+        save_user(username, data.password, data.admin, data.permissions)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not data.active:
+        set_active(username, False)
+    logger.info("Portal user created username=%s by=%s", username, user["username"])
+    with database() as db:
+        return account(db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone())
+
+
+@users_router.put("/{username}")
+def update_user(username: str, data: UserIn, user: Annotated[dict, Depends(require_admin)]):
+    username = username.strip().lower()
+    if username == user["username"] and (not data.admin or not data.active):
+        raise HTTPException(422, "ไม่สามารถยกเลิกสิทธิ์ผู้ดูแลหรือปิดบัญชีของตัวเองได้")
+    if data.password is not None and not 12 <= len(data.password) <= 256:
+        raise HTTPException(422, "Password ต้องมี 12-256 ตัวอักษร")
+    try:
+        permissions = normalize_permissions(data.permissions)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    with database() as db:
+        row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "ไม่พบผู้ใช้")
+        encoded = password_hash(data.password) if data.password else row["password_hash"]
+        db.execute("UPDATE users SET password_hash=?,admin=?,permissions=?,active=? WHERE username=?",
+                   (encoded, int(data.admin), json.dumps(permissions), int(data.active), username))
+        # Permissions are read per request, so only password changes or deactivation need to end sessions.
+        if data.password or not data.active:
+            db.execute("DELETE FROM sessions WHERE username=?", (username,))
+        db.commit()
+        logger.info("Portal user updated username=%s by=%s", username, user["username"])
+        return account(db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone())
+
+
+@users_router.post("/{username}/revoke-sessions", status_code=204)
+def revoke_sessions(username: str, user: Annotated[dict, Depends(require_admin)]):
+    with database() as db:
+        db.execute("DELETE FROM sessions WHERE username=?", (username.strip().lower(),))
+        db.commit()
+    logger.info("Portal sessions revoked username=%s by=%s", username, user["username"])
+
+
+def set_active(username: str, active: bool) -> bool:
+    with database() as db:
+        result = db.execute("UPDATE users SET active=? WHERE username=?", (int(active), username))
+        if not active:
+            db.execute("DELETE FROM sessions WHERE username=?", (username,))
+        db.commit()
+        return bool(result.rowcount)
 
 
 def main():

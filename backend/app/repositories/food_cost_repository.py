@@ -1,0 +1,76 @@
+"""Read-only MySQL queries for the Food Cost page (recipe costings, product snapshots, sales)."""
+
+import json
+from datetime import date
+
+from app.repositories.recipe_repository import EFFECTIVE_VERSION_ID, RecipeRepository
+
+
+class FoodCostRepository(RecipeRepository):
+    def recipe_costs(self, recipe_type: str, today: date) -> list[dict]:
+        """Active recipes of a type with the version effective today and its latest stored costing
+        (cost branch = the recipe's own branch scope) dated on or before today."""
+        return self._all(
+            "SELECT r.id AS recipe_id, r.recipe_code, r.branch_key, r.output_material_code, "
+            "cur.id AS version_id, cur.version_no, cur.effective_from, dr.id AS draft_version_id, "
+            "COALESCE(cur.recipe_name, (SELECT lv.recipe_name FROM recipe_versions lv WHERE lv.recipe_id = r.id "
+            "ORDER BY lv.version_no DESC LIMIT 1)) AS recipe_name, "
+            "GREATEST(r.updated_at, COALESCE((SELECT MAX(uv.updated_at) FROM recipe_versions uv "
+            "WHERE uv.recipe_id = r.id), r.updated_at)) AS updated_at, "
+            "c.cost_date, c.total_cost, c.unit_cost, c.output_quantity, c.output_unit_code "
+            f"FROM recipes r LEFT JOIN recipe_versions cur ON cur.id = {EFFECTIVE_VERSION_ID} "
+            "LEFT JOIN recipe_versions dr ON dr.draft_recipe_id = r.id "
+            "LEFT JOIN recipe_costings c ON c.id = (SELECT c2.id FROM recipe_costings c2 "
+            "WHERE c2.recipe_version_id = cur.id AND c2.cost_branch_scope = r.branch_scope AND c2.cost_date <= %s "
+            "ORDER BY c2.cost_date DESC, c2.calculated_at DESC, c2.id DESC LIMIT 1) "
+            "WHERE r.recipe_type = %s AND r.is_active = 1 ORDER BY r.recipe_code",
+            (today, today, recipe_type))
+
+    def document_units(self, material_codes: list[str]) -> list[dict]:
+        """Units each material is recorded in on document_transactions, with row count and last date."""
+        if not material_codes:
+            return []
+        marks = ", ".join(["%s"] * len(material_codes))
+        return self._all(
+            "SELECT material_code, material_unit, COUNT(*) AS rows_count, MAX(document_date) AS last_date "
+            f"FROM document_transactions WHERE material_code IN ({marks}) "
+            "GROUP BY material_code, material_unit ORDER BY material_code, rows_count DESC",
+            material_codes)
+
+    def snapshot_months(self) -> list[dict]:
+        # Key columns only: sorting rows that carry the JSON details runs out of sort memory.
+        return self._all("SELECT DISTINCT year, month FROM product_monthly_snapshots "
+                         "ORDER BY year DESC, month DESC")
+
+    def snapshot_products(self, year: int, month: int) -> list[dict]:
+        """Products of the month's snapshot(s), first occurrence of each product_code."""
+        cursor = self.connection.cursor()
+        try:
+            cursor.execute("SELECT details FROM product_monthly_snapshots WHERE year = %s AND month = %s",
+                           (year, month))
+            blobs = [row[0] for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+        products = {}
+        for blob in blobs:
+            for item in json.loads(blob) if isinstance(blob, (str, bytes, bytearray)) else blob:
+                code = str(item.get("product_code") or "").strip()
+                if code and code not in products:
+                    products[code] = item
+        return list(products.values())
+
+    def monthly_sales(self, start: date, end: date, branch_key: str | None = None) -> list[dict]:
+        """Quantity and amount sold per product_code with bill_date in [start, end), optionally one branch."""
+        branch = " AND b.branch_key = %s" if branch_key else ""
+        return self._all(
+            "SELECT p.product_code, MAX(p.product_name) AS product_name, SUM(p.quantity) AS quantity, "
+            "SUM(p.total_price) AS amount FROM sales_bill_product p JOIN sales_bill b ON b.bill_id = p.bill_id "
+            f"WHERE b.bill_date >= %s AND b.bill_date < %s{branch} GROUP BY p.product_code",
+            (start, end, branch_key) if branch_key else (start, end))
+
+    def sales_shops(self) -> list[dict]:
+        """Selling branches from shopinfo (central kitchen excluded); short_name = short_pos_branch."""
+        return self._all(
+            "SELECT branchkey AS branch_key, COALESCE(NULLIF(short_pos_branch, ''), branchkey) AS short_name, "
+            "branch, branch_thai FROM shopinfo WHERE COALESCE(short_pos_branch, '') <> 'CK' "
+            "ORDER BY CAST(branchkey AS UNSIGNED), branchkey")

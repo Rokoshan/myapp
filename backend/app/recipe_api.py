@@ -2,6 +2,7 @@
 
 Every endpoint requires a portal session with recipe permission, or the legacy
 X-API-Key = RECIPE_ADMIN_API_KEY (applied in app.api.include_router).
+Portal users only reach recipe types within their scope.central_kitchen / scope.branch permissions (403 otherwise).
 Decimals are exact JSON strings. Business-rule errors return {"detail": str | [str]};
 409 means a lock_version / duplicate conflict.
 """
@@ -15,6 +16,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, field_validator
 
+from app.portal_auth import allowed_recipe_types
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.recipe_image_repository import RecipeImageRepository
 from app.repositories.recipe_repository import RecipeRepository, open_connection
@@ -107,6 +109,38 @@ class RecalculateIn(BaseModel):
 
 
 _mongo_client = None
+SCOPE_DENIED = "ไม่มีสิทธิ์เข้าถึงข้อมูลของ{}"
+TYPE_LABELS = {"CENTRAL_KITCHEN": "ครัวกลาง", "BRANCH": "สาขา"}
+
+
+def allowed_types(request: Request) -> set[str]:
+    return allowed_recipe_types(getattr(request.state, "portal_user", None))
+
+
+def check_type(request: Request, recipe_type: str) -> None:
+    if recipe_type not in allowed_types(request):
+        raise HTTPException(403, SCOPE_DENIED.format(TYPE_LABELS.get(recipe_type, recipe_type)))
+
+
+def _check_path_scope(request: Request, repo: RecipeRepository) -> None:
+    """Recipe/version path parameters must belong to a recipe type within the user's scope."""
+    if allowed_types(request) >= set(TYPE_LABELS):
+        return
+    recipe_id = request.path_params.get("recipe_id")
+    if recipe_id is None and (version_id := request.path_params.get("version_id")) is not None:
+        try:
+            version = repo.get_version(int(version_id))
+        except ValueError:
+            return
+        recipe_id = version["recipe_id"] if version else None
+    if recipe_id is None:
+        return
+    try:
+        recipe = repo.get_recipe(int(recipe_id))
+    except ValueError:
+        return
+    if recipe is not None:
+        check_type(request, recipe["recipe_type"])
 
 
 def get_recipe_service(
@@ -121,7 +155,9 @@ def get_recipe_service(
     with open_connection() as connection:
         portal_user = getattr(request.state, "portal_user", None)
         actor = portal_user["username"] if portal_user else (x_recipe_user or "").strip() or "recipe-web"
-        yield RecipeService(RecipeRepository(connection), IngredientRepository(_mongo_client), actor,
+        repo = RecipeRepository(connection)
+        _check_path_scope(request, repo)
+        yield RecipeService(repo, IngredientRepository(_mongo_client), actor,
                             images=RecipeImageRepository(_mongo_client))
 
 
@@ -178,24 +214,35 @@ def recipe_ingredients(
 
 @router.get("/recipes")
 def list_recipes(
+    request: Request,
     service: Service,
     q: Annotated[str | None, Query(max_length=100)] = None,
     recipe_type: Literal["CENTRAL_KITCHEN", "BRANCH"] | None = None,
     branch_key: Annotated[str | None, Query(max_length=2, description="Empty = standard recipes only")] = None,
     active: bool | None = None,
+    status: Annotated[Literal["DRAFT", "COMPLETE"] | None, Query(
+        description="DRAFT = has an open draft; COMPLETE = no draft and published")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 20,
 ):
-    """Recipes with their version effective today (Thai date) and open draft."""
+    """Recipes with their version effective today (Thai date) and open draft (limited to the user's scopes)."""
+    allowed = allowed_types(request)
+    if recipe_type:
+        check_type(request, recipe_type)
+    elif len(allowed) == 1:
+        recipe_type = next(iter(allowed))
+    elif not allowed:
+        return {"items": [], "total": 0}
     rows, total = service.repo.list_recipes(
         today=thai_today(), q=(q or "").strip() or None, recipe_type=recipe_type,
-        branch_key=None if branch_key is None else branch_key.strip(), active=active,
+        branch_key=None if branch_key is None else branch_key.strip(), active=active, status=status,
         page=page, page_size=page_size)
     return {"items": to_json(rows), "total": total}
 
 
 @router.post("/recipes", status_code=201)
-def create_recipe(data: RecipeCreate, service: Service):
+def create_recipe(request: Request, data: RecipeCreate, service: Service):
+    check_type(request, data.recipe_type)
     return to_json(service.create_recipe(data.model_dump()))
 
 
@@ -330,7 +377,7 @@ def _validation_messages(exc: ValidationError) -> list[str]:
     return messages
 
 
-def _import_items(file: UploadFile) -> list[dict]:
+def _import_items(request: Request, file: UploadFile) -> list[dict]:
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(422, "รองรับเฉพาะไฟล์ .xlsx")
     content = file.file.read(recipe_excel.MAX_FILE_BYTES + 1)
@@ -338,11 +385,14 @@ def _import_items(file: UploadFile) -> list[dict]:
         items = recipe_excel.parse_workbook(content)
     except recipe_excel.ExcelRecipeError as exc:
         raise HTTPException(422, str(exc)) from exc
+    allowed = allowed_types(request)
     for item in items:
         if item["errors"]:
             continue
         try:
             item["recipe"] = RecipeCreate.model_validate(item["recipe"]).model_dump()
+            if item["recipe"]["recipe_type"] not in allowed:
+                item["errors"].append(SCOPE_DENIED.format(TYPE_LABELS[item["recipe"]["recipe_type"]]))
         except ValidationError as exc:
             item["errors"] += _validation_messages(exc)
         try:
@@ -353,13 +403,13 @@ def _import_items(file: UploadFile) -> list[dict]:
 
 
 @router.post("/recipe-imports/preview")
-def recipe_import_preview(service: Service, file: Annotated[UploadFile, File()]):
+def recipe_import_preview(request: Request, service: Service, file: Annotated[UploadFile, File()]):
     """Check an Excel file and cost each valid recipe on effective_from (default today); nothing is saved."""
-    return to_json(service.import_recipes(_import_items(file), commit=False))
+    return to_json(service.import_recipes(_import_items(request, file), commit=False))
 
 
 @router.post("/recipe-imports/commit")
-def recipe_import_commit(service: Service, file: Annotated[UploadFile, File()]):
+def recipe_import_commit(request: Request, service: Service, file: Annotated[UploadFile, File()]):
     """Re-check the same file and create a recipe (if new) and a DRAFT for each valid recipe.
     Recipes with errors are skipped; nothing is published."""
-    return to_json(service.import_recipes(_import_items(file), commit=True))
+    return to_json(service.import_recipes(_import_items(request, file), commit=True))

@@ -5,8 +5,8 @@ Cron starts this every 2 hours; the job itself decides whether there is work to 
 - Scrapes this week's POS purchase orders. If any document has an error, none exist, or any
   shopinfo branch (except Central Kitchen) has no document, nothing is imported, the errors are
   emailed to WEEKLY_ORDERS_ERROR_TO and the next cron run retries.
-- Branches without a document are saved in weekly_order_missing_branches. When PORTAL_URL is set,
-  the error email links admins to /weekly-orders/missing-branches (wait, or confirm the branch is
+- Branches without a document are saved in weekly_order_missing_branches. The error email links admins
+  to PORTAL_URL (default https://PORTAL_DOMAIN) /weekly-orders/missing-branches (wait, or confirm the branch is
   not ordering). Confirmed branches are not required from the next run on; nothing runs immediately.
 - When every document is valid, all are imported into weekly_orders, the Monday-Saturday
   delivery report for next week is emailed as PDF to WEEKLY_ORDERS_REPORT_TO, and the week is
@@ -35,6 +35,7 @@ BANGKOK = ZoneInfo("Asia/Bangkok")
 RUN_WEEKDAYS = (2, 3, 4, 5)  # Wednesday-Saturday
 START, CUTOFF = time(8), time(20)
 RETRY_INTERVAL = timedelta(hours=2)
+DEFAULT_PORTAL_DOMAIN = "haveazeed-portal.dynns.com"
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
         "August", "September", "October", "November", "December"]
 
@@ -72,9 +73,12 @@ def _retry_note(now: datetime) -> str:
             "กรุณาแก้ไขเอกสารใน POS ก่อนเวลาดังกล่าว ยังไม่มีการนำเข้าข้อมูลใดๆ จนกว่าจะไม่พบ error")
 
 
-def _respond_url(week_start: date) -> str | None:
+def _respond_url(week_start: date) -> str:
+    # Same domain fallback as Caddy, so the buttons survive a container started without PORTAL_URL.
     portal = os.environ.get("PORTAL_URL", "").strip().rstrip("/")
-    return f"{portal}/weekly-orders/missing-branches?week={week_start.isoformat()}" if portal else None
+    if not portal:
+        portal = f"https://{os.environ.get('PORTAL_DOMAIN', '').strip() or DEFAULT_PORTAL_DOMAIN}"
+    return f"{portal}/weekly-orders/missing-branches?week={week_start.isoformat()}"
 
 
 def _send(receivers_env: str, subject: str, body: str, html_body: str | None = None, attachments=None) -> None:
@@ -180,7 +184,9 @@ async def main(now: datetime | None = None, force: bool = False, max_concurrency
                 )
                 await asyncio.to_thread(_send, "WEEKLY_ORDERS_ERROR_TO", subject, body, html_body)
                 logger.warning("POS weekly orders job waiting for fixes run_id=%s errors=%d final=%s "
-                            "elapsed_seconds=%.3f", run_id, len(failures), final, perf_counter() - started)
+                               "missing_branches=%s respond_url=%s elapsed_seconds=%.3f",
+                               run_id, len(failures), final, result.get("missing_branches"),
+                               None if final else _respond_url(week_start), perf_counter() - started)
                 return "errors"
             runs.record_attempt(week_start, "imported")
 

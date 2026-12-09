@@ -12,11 +12,15 @@ import type {
   RecipeVersion,
 } from '../../api/types'
 
+// DRAFT = has an open draft; COMPLETE = no draft and already published.
+export type RecipeStatusFilter = 'DRAFT' | 'COMPLETE'
+
 export interface RecipeListFilter {
   q?: string
   recipe_type?: RecipeType
   branch_key?: string | null
   active?: boolean
+  status?: RecipeStatusFilter
   page: number
   page_size: number
 }

@@ -1,4 +1,4 @@
-import { ArrowRightOutlined, BookOutlined, ExperimentOutlined, LineChartOutlined, PieChartOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, BookOutlined, ExperimentOutlined, LineChartOutlined, PieChartOutlined, TeamOutlined } from '@ant-design/icons'
 import { Button, Card, Col, Row, Tag } from 'antd'
 import { Link } from 'react-router'
 import { useUser } from '../auth/sessionStore'
@@ -9,7 +9,8 @@ export function PortalPage() {
     { title: 'Recipes', subtitle: 'สูตรอาหาร', description: 'จัดการสูตร เวอร์ชัน และต้นทุน พร้อมสิทธิ์ตามหน้าที่รับผิดชอบ', path: '/recipes', icon: <BookOutlined />, allowed: user?.permissions.includes('recipes.view') },
     { title: 'Material Cost', subtitle: 'ราคาวัตถุดิบ', description: 'ดูประวัติราคาต่อหน่วยรายเดือน เลือกวัตถุดิบทั้งหมดหรือเฉพาะรายการ', path: '/material-cost', icon: <LineChartOutlined />, allowed: user?.permissions.includes('material_cost.view') },
     { title: 'Ingredients', subtitle: 'จัดการวัตถุดิบ · Admin', description: 'เพิ่มวัตถุดิบ บันทึกราคา นำเข้า Excel และจัดการหน่วยสินค้า', path: '/ingredients', icon: <ExperimentOutlined />, allowed: user?.admin },
-    { title: 'Food Cost', subtitle: 'ต้นทุนอาหาร', description: 'เตรียมพื้นที่สำหรับการวิเคราะห์ต้นทุนอาหารและฟังก์ชันใหม่ในอนาคต', icon: <PieChartOutlined />, allowed: false },
+    { title: 'Food Cost', subtitle: 'ต้นทุนอาหาร', description: 'ต้นทุนสูตรครัวกลาง และ Food Cost % ของเมนูสาขาแยกตามหมวดหมู่', path: '/food-cost', icon: <PieChartOutlined />, allowed: user?.permissions.includes('food_cost.view') },
+    ...(user?.admin ? [{ title: 'Users', subtitle: 'ผู้ใช้และสิทธิ์ · Admin', description: 'เพิ่มผู้ใช้ กำหนดสิทธิ์ และขอบเขตข้อมูลครัวกลาง / สาขา', path: '/users', icon: <TeamOutlined />, allowed: true }] : []),
   ]
   return (
     <>

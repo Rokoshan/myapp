@@ -21,6 +21,9 @@ DELETE /api/v1/ingredients/{code}/units/{unit} removes a non-base unit without p
 that unit's document costs to 0.
 Portal: /api/v1/auth/login, /me, /logout use username/password and an HttpOnly session.
 Portal ingredient writes require admin; recipe permissions are view/edit/publish.
+Data scopes scope.central_kitchen / scope.branch limit recipe types (none set = both);
+admins manage accounts at /api/v1/admin/users.
+Food cost (food_cost.view + scope): /api/v1/food-cost/central-kitchen and /branch; see app/food_cost_api.py.
 Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
 Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-branches; see app/weekly_orders_api.py.
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
@@ -55,7 +58,8 @@ from app.api_models import (
     SalesFilters,
 )
 from app.logging_config import configure_logging
-from app.portal_auth import COOKIE, require_permission, router as auth_router
+from app.portal_auth import COOKIE, require_permission, router as auth_router, users_router
+from app.food_cost_api import router as food_cost_router
 from app.material_cost_api import router as material_cost_router
 from app.recipe_api import router as recipe_router
 from app.weekly_orders_api import router as weekly_orders_router
@@ -496,7 +500,9 @@ def recipe_error(request: Request, exc: RecipeError):
 
 # Auth runs before the router's database dependencies.
 app.include_router(auth_router)
+app.include_router(users_router)
 app.include_router(material_cost_router)
+app.include_router(food_cost_router)
 app.include_router(weekly_orders_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 

@@ -115,7 +115,8 @@ class PortalAuthTests(unittest.TestCase):
     def test_publisher_inherits_edit_and_can_publish(self):
         headers = self.login("publisher")
         self.assertEqual(self.client.get("/api/v1/auth/me").json()["permissions"],
-                         ["recipes.edit", "recipes.publish", "recipes.view"])
+                         ["recipes.edit", "recipes.publish", "recipes.view", "scope.branch",
+                          "scope.central_kitchen"])
         response = self.client.post("/api/v1/recipe-versions/1/publish",
                                     json={"effective_from": "2026-12-01", "lock_version": 1}, headers=headers)
         self.assertEqual(response.status_code, 200, response.text)
@@ -138,3 +139,83 @@ class PortalAuthTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/recipe-lookups/branches",
                                          headers={"X-API-Key": "legacy-recipe-test"}).status_code, 200)
         self.assertEqual(self.client.get("/api/v1/recipe-lookups/branches").status_code, 401)
+
+    def test_legacy_account_without_scope_gets_both_scopes(self):
+        with database() as db:
+            db.execute("UPDATE users SET permissions=? WHERE username='viewer'", ('["recipes.view"]',))
+            db.commit()
+        self.login()
+        permissions = self.client.get("/api/v1/auth/me").json()["permissions"]
+        self.assertIn("scope.central_kitchen", permissions)
+        self.assertIn("scope.branch", permissions)
+
+    def _real_service_dependency(self, recipes: dict, versions: dict):
+        """Run the real get_recipe_service (scope check) with a fake repository."""
+        app.dependency_overrides.pop(get_recipe_service, None)
+        repo = MagicMock()
+        repo.get_recipe.side_effect = lambda recipe_id: recipes.get(recipe_id)
+        repo.get_version.side_effect = lambda version_id: versions.get(version_id)
+        self.service.repo = repo
+        repo.list_recipes.return_value = ([], 0)
+        for target, value in (("open_connection", MagicMock()), ("RecipeRepository", lambda _: repo),
+                              ("RecipeService", lambda *args, **kwargs: self.service),
+                              ("_mongo_client", MagicMock())):
+            patcher = patch(f"app.recipe_api.{target}", value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return repo
+
+    def test_central_kitchen_scope_blocks_branch_recipes(self):
+        save_user("ck", self.password, False, ["recipes.edit", "scope.central_kitchen"])
+        repo = self._real_service_dependency(
+            {1: {"recipe_type": "CENTRAL_KITCHEN"}, 2: {"recipe_type": "BRANCH"}},
+            {10: {"recipe_id": 1}, 20: {"recipe_id": 2}})
+        headers = self.login("ck")
+        self.assertEqual(self.client.get("/api/v1/recipes").status_code, 200)
+        self.assertEqual(repo.list_recipes.call_args.kwargs["recipe_type"], "CENTRAL_KITCHEN")
+        self.assertEqual(self.client.get("/api/v1/recipes?recipe_type=BRANCH").status_code, 403)
+        self.assertEqual(self.client.post("/api/v1/recipes", json={"recipe_code": "M1", "recipe_type": "BRANCH"},
+                                          headers=headers).status_code, 403)
+        self.service.create_recipe.assert_not_called()
+        self.service.recipe_detail.return_value = {"id": 1}
+        self.assertEqual(self.client.get("/api/v1/recipes/1").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/recipes/2").status_code, 403)
+        self.service.get_version.return_value = {"id": 10}
+        self.assertEqual(self.client.get("/api/v1/recipe-versions/10").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/recipe-versions/20").status_code, 403)
+
+    def test_admin_manages_users_but_not_own_admin_flag(self):
+        admin_headers = self.login("admin")
+        users = self.client.get("/api/v1/admin/users").json()
+        self.assertEqual([user["username"] for user in users], ["admin", "editor", "publisher", "viewer"])
+        response = self.client.put("/api/v1/admin/users/viewer", headers=admin_headers, json={
+            "admin": False, "active": True, "permissions": ["recipes.view", "scope.branch", "food_cost.view"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["permissions"], ["food_cost.view", "recipes.view", "scope.branch"])
+        self.assertEqual(self.client.put("/api/v1/admin/users/admin", headers=admin_headers, json={
+            "admin": False, "permissions": []}).status_code, 422)
+        self.assertEqual(self.client.put("/api/v1/admin/users/viewer", headers=admin_headers, json={
+            "permissions": ["unknown"]}).status_code, 422)
+        response = self.client.post("/api/v1/admin/users", headers=admin_headers, json={
+            "username": "NewUser", "password": self.password, "permissions": ["recipes.view"]})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["username"], "newuser")
+        self.assertEqual(self.client.post("/api/v1/admin/users", headers=admin_headers, json={
+            "username": "newuser", "password": self.password}).status_code, 409)
+
+        self.client.cookies.clear()
+        self.login("viewer")
+        self.assertEqual(self.client.get("/api/v1/auth/me").json()["permissions"],
+                         ["food_cost.view", "recipes.view", "scope.branch"])
+        self.assertEqual(self.client.get("/api/v1/admin/users").status_code, 403)
+
+    def test_deactivating_user_revokes_sessions(self):
+        self.login()
+        viewer_cookie = self.client.cookies[COOKIE]
+        self.client.cookies.clear()
+        admin_headers = self.login("admin")
+        self.assertEqual(self.client.put("/api/v1/admin/users/viewer", headers=admin_headers, json={
+            "active": False, "permissions": ["recipes.view"]}).status_code, 200)
+        self.client.cookies.clear()
+        self.client.cookies.set(COOKIE, viewer_cookie)
+        self.assertEqual(self.client.get("/api/v1/auth/me").status_code, 401)

@@ -31,6 +31,8 @@ export function AppLayout() {
   const selected = pathname.startsWith('/recipe-imports') ? '/recipe-imports'
     : pathname.startsWith('/recipe') ? '/recipes'
     : pathname.startsWith('/material-cost') ? '/material-cost'
+    : pathname.startsWith('/food-cost') ? '/food-cost'
+    : pathname.startsWith('/users') ? '/users'
     : pathname.startsWith('/ingredients') ? '/ingredients' : '/'
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -46,7 +48,9 @@ export function AppLayout() {
         ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipes', label: <Link to="/recipes">Recipes</Link> }] : []),
         ...(user?.permissions.includes('recipes.edit') ? [{ key: '/recipe-imports', label: <Link to="/recipe-imports">Recipe Import</Link> }] : []),
         ...(user?.permissions.includes('material_cost.view') ? [{ key: '/material-cost', label: <Link to="/material-cost">Material Cost</Link> }] : []),
+        ...(user?.permissions.includes('food_cost.view') ? [{ key: '/food-cost', label: <Link to="/food-cost">Food Cost</Link> }] : []),
         ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">Ingredients</Link> }] : []),
+        ...(user?.admin ? [{ key: '/users', label: <Link to="/users">Users</Link> }] : []),
       ]} />
       <Layout.Content className="portal-content"><div style={{ maxWidth: 1400, margin: '0 auto' }}><Outlet /></div></Layout.Content>
       <Layout.Footer style={{ textAlign: 'center', color: '#8a8178' }}>Have a Zeed Portal · Recipes &amp; Cost Management</Layout.Footer>

@@ -4,6 +4,8 @@ import { RequireLogin, RequirePermission, SessionLoader } from './auth/AuthRoute
 import { LoginPage } from './auth/LoginPage'
 import { AppLayout } from './components/AppLayout'
 import { PortalPage } from './components/PortalPage'
+import { UsersPage } from './features/admin/UsersPage'
+import { FoodCostPage } from './features/foodCost/FoodCostPage'
 import { IngredientAdminPage } from './features/ingredients/IngredientAdminPage'
 import { MaterialCostPage } from './features/materialCost/MaterialCostPage'
 import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
@@ -47,8 +49,12 @@ const router = createBrowserRouter([
           { element: <RequirePermission permission="material_cost.view" />, children: [
             { path: 'material-cost', element: <MaterialCostPage /> },
           ] },
+          { element: <RequirePermission permission="food_cost.view" />, children: [
+            { path: 'food-cost', element: <FoodCostPage /> },
+          ] },
           { element: <RequirePermission admin />, children: [
             { path: 'ingredients', element: <IngredientAdminPage /> },
+            { path: 'users', element: <UsersPage /> },
             { path: 'weekly-orders/missing-branches', element: <WeeklyOrderMissingBranchesPage /> },
           ] },
           { path: '*', element: <NotFound /> },

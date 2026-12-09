@@ -1,7 +1,9 @@
 import { App, Form, Input, Modal, Radio, Switch } from 'antd'
 import { useNavigate } from 'react-router'
 import type { RecipeType } from '../../api/types'
+import { useRecipeScopes } from '../../auth/sessionStore'
 import { errorMessage } from '../../lib/errors'
+import { recipeTypeLabel } from '../../lib/format'
 import { BranchSelect } from '../branches/BranchSelect'
 import { IngredientSelect } from '../ingredients/IngredientSelect'
 import { useCreateRecipe } from './api'
@@ -14,10 +16,19 @@ interface Values {
   output_material_code?: string
 }
 
-export function CreateRecipeModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function CreateRecipeModal({
+  open,
+  defaultType,
+  onClose,
+}: {
+  open: boolean
+  defaultType?: RecipeType
+  onClose: () => void
+}) {
   const { message } = App.useApp()
   const navigate = useNavigate()
   const create = useCreateRecipe()
+  const scopes = useRecipeScopes()
   const [form] = Form.useForm<Values>()
   const recipeType = Form.useWatch('recipe_type', form)
   const producesMaterial = Form.useWatch('produces_material', form)
@@ -56,7 +67,11 @@ export function CreateRecipeModal({ open, onClose }: { open: boolean; onClose: (
         form={form}
         layout="vertical"
         preserve={false}
-        initialValues={{ recipe_type: 'BRANCH', branch_key: null, produces_material: false }}
+        initialValues={{
+          recipe_type: defaultType && scopes.includes(defaultType) ? defaultType : scopes[0],
+          branch_key: null,
+          produces_material: false,
+        }}
       >
         <Form.Item
           name="recipe_code"
@@ -73,10 +88,8 @@ export function CreateRecipeModal({ open, onClose }: { open: boolean; onClose: (
         <Form.Item name="recipe_type" label="ประเภท">
           <Radio.Group
             optionType="button"
-            options={[
-              { value: 'BRANCH', label: 'สาขา' },
-              { value: 'CENTRAL_KITCHEN', label: 'ครัวกลาง' },
-            ]}
+            buttonStyle="solid"
+            options={scopes.map((scope) => ({ value: scope, label: recipeTypeLabel[scope] }))}
           />
         </Form.Item>
         {recipeType === 'BRANCH' && (

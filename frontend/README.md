@@ -36,8 +36,12 @@ python -m app.portal_auth disable-user recipe-reader
 - `recipes.edit`: รวมสิทธิ์ดู + สร้างสูตร แก้/คัดลอกร่าง และนำเข้า Excel
 - `recipes.publish`: รวมสิทธิ์แก้ไข + Publish, ยกเลิกเวอร์ชัน และบันทึกต้นทุนใหม่
 - `material_cost.view`: ดูประวัติราคาวัตถุดิบรายเดือน
-- Admin ได้ทุกสิทธิ์ รวมจัดการ Ingredients; ไม่มีบัญชีหรือรหัสผ่านเริ่มต้น
-- สิทธิ์ Recipes ครอบคลุมทุกสูตรในรอบนี้ ยังไม่จำกัดรายสูตร/สาขา
+- `food_cost.view`: ดูหน้า Food Cost (ต้นทุนสูตรครัวกลาง / Food Cost % เมนูสาขา)
+- `scope.central_kitchen`, `scope.branch`: ขอบเขตข้อมูลสูตร/Food Cost ของครัวกลางและสาขา
+  บัญชีที่ไม่ได้กำหนดขอบเขตใดเลย (รวมบัญชีเดิม) จะได้ทั้งสองขอบเขต
+  เช่น `--permissions recipes.edit,food_cost.view,scope.branch` = เห็น/แก้เฉพาะสูตรสาขา
+- Admin ได้ทุกสิทธิ์ รวมจัดการ Ingredients และหน้า Users (เพิ่มผู้ใช้/กำหนดสิทธิ์ผ่านเว็บ); ไม่มีบัญชีหรือรหัสผ่านเริ่มต้น
+- สิทธิ์ Recipes ยังไม่จำกัดรายสูตร/รายสาขา (จำกัดได้ระดับครัวกลาง/สาขาด้วย scope)
 - การ Publish/ยกเลิก/คำนวณต้นทุนผลผลิตใหม่ยังซิงก์ราคา Material ตามกติกาเดิม ถือเป็นส่วนหนึ่งของสิทธิ์ Publish ไม่ใช่สิทธิ์แก้ Ingredients โดยตรง
 
 บัญชี, hash รหัสผ่าน (scrypt), session และการจำกัด login เก็บใน SQLite

@@ -1,6 +1,14 @@
 import { useSyncExternalStore } from 'react'
+import type { RecipeType } from '../api/types'
 
-export type Permission = 'recipes.view' | 'recipes.edit' | 'recipes.publish' | 'material_cost.view'
+export type Permission =
+  | 'recipes.view'
+  | 'recipes.edit'
+  | 'recipes.publish'
+  | 'material_cost.view'
+  | 'food_cost.view'
+  | 'scope.central_kitchen'
+  | 'scope.branch'
 export interface PortalUser {
   username: string
   admin: boolean
@@ -27,4 +35,12 @@ export function useUser() {
 }
 export function usePermission(permission: Permission) {
   return useUser()?.permissions.includes(permission) ?? false
+}
+/** Recipe types (data scopes) the user may access, Central Kitchen first. */
+export function useRecipeScopes(): RecipeType[] {
+  const permissions = useUser()?.permissions ?? []
+  const scopes: RecipeType[] = []
+  if (permissions.includes('scope.central_kitchen')) scopes.push('CENTRAL_KITCHEN')
+  if (permissions.includes('scope.branch')) scopes.push('BRANCH')
+  return scopes
 }
