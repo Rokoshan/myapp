@@ -1,7 +1,8 @@
 """Promotion set menu definitions for the Food Cost page.
 
 Read: food_cost.view + scope.branch. Write: recipes.edit + scope.branch.
-GET /api/v1/set-menus: defined sets with component names, recipe unit costs and the standard set cost.
+GET /api/v1/set-menus: defined sets with component names, recipe unit costs and the standard set cost
+    (options charged extra on the latest month's bills are excluded and listed as upcharge_options).
 GET /api/v1/set-menus/detected?year=&month=: sets found on the month's bills (rows followed by components
     whose name ends with **) with the components customers actually received; helps define new sets.
 PUT /api/v1/set-menus/{set_code}: create or replace a set (lines sharing choice_group = pick one of them).
@@ -14,13 +15,13 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.food_cost_api import _authorize, _json, _month_range
+from app.food_cost_api import _authorize, _json, _month_range, food_cost_percent
 from app.portal_auth import SCOPE_BRANCH, require_permission
 from app.repositories.food_cost_repository import FoodCostRepository
 from app.repositories.recipe_repository import open_connection
-from app.services.recipe_costing import quantize
+from app.services.recipe_costing import quantize, to_decimal
 from app.services.recipe_service import thai_today
-from app.services.set_menu_cost import link_components, recipe_cost_map, standard_cost
+from app.services.set_menu_cost import component_prices, link_components, recipe_cost_map, standard_cost
 
 router = APIRouter(prefix="/api/v1/set-menus", tags=["set-menus"])
 SetCode = Annotated[str, Path(min_length=1, max_length=100)]
@@ -58,22 +59,34 @@ def _names(repo: FoodCostRepository, recipes: list[dict]) -> dict[str, dict]:
 
 @router.get("")
 def list_set_menus(request: Request, response: Response):
+    """Standard costs treat options charged extra on the latest snapshot month's bills as upcharges."""
     _authorize(request, SCOPE_BRANCH)
     with open_connection() as connection:
         repo = FoodCostRepository(connection)
         sets = repo.list_sets()
         recipes = repo.recipe_costs("BRANCH", thai_today())
         names = _names(repo, recipes)
+        months = repo.snapshot_months()
+        linked = link_components(repo.set_component_rows(*_month_range(months[0]["year"], months[0]["month"]))) \
+            if sets and months else {}
     costs = recipe_cost_map(recipes)
     for set_menu in sets:
         product = names.get(set_menu["set_code"], {})
+        prices = component_prices(linked.get(set_menu["set_code"]))
+        cost = standard_cost(set_menu["items"], costs, prices)
+        price = to_decimal(product["price_eat_in"]) if product.get("price_eat_in") is not None else None
+        standard_price = price + cost["standard_extra_price"] if price is not None else None
         set_menu.update({"product_name": product.get("product_name"), "group_name": product.get("group_name"),
-                         "price_eat_in": product.get("price_eat_in"), **standard_cost(set_menu["items"], costs)})
+                         "price_eat_in": price, **cost, "standard_price": standard_price,
+                         "food_cost_percent": food_cost_percent(cost["standard_cost"], standard_price)})
         for line in set_menu["items"]:
             line["product_name"] = names.get(line["product_code"], {}).get("product_name")
             line["unit_cost"] = costs.get(line["product_code"])
+            line["extra_price"] = prices.get(line["product_code"])
+        for option in set_menu["upcharge_options"]:
+            option["product_name"] = names.get(option["product_code"], {}).get("product_name")
     response.headers["Cache-Control"] = "no-store"
-    return _json({"items": sets})
+    return _json({"items": sets, "price_month": months[0] if months else None})
 
 
 @router.get("/detected")
@@ -101,9 +114,12 @@ def detected_set_menus(
     for code, entry in linked.items():
         quantity = entry["set_quantity"]
         components = sorted(entry["components"].values(), key=lambda c: (-c["quantity"], c["product_code"]))
+        prices = component_prices(entry)
         for component in components:
             component["per_set"] = quantize(component["quantity"] / quantity) if quantity else None
             component["unit_cost"] = costs.get(component["product_code"])
+            component["extra_price"] = prices.get(component["product_code"])
+            del component["priced_quantity"]
         items.append({"set_code": code, "set_name": entry["set_name"], "defined": code in defined,
                       "set_quantity": quantity, "component_amount": entry["amount"], "components": components})
     items.sort(key=lambda i: (i["defined"], -i["set_quantity"], i["set_code"]))

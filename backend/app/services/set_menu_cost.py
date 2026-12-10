@@ -1,8 +1,11 @@
 """Set menu costing.
 
 Standard cost: always-included lines quantity x recipe unit cost, plus for each choice_group the average
-cost of its options. Actual cost: the components POS recorded after each set row in the month's bills
-(rows whose name ends with **), costed with recipe unit costs, divided by the number of sets sold.
+cost of its options. Options that customers pay extra for on bills (upcharges, e.g. +250 river prawn) are
+left out of the average when the group also has free options and are reported in upcharge_options; when
+every option of a group is priced (e.g. combo drinks) the average price is part of the set's selling price.
+Actual cost: the components POS recorded after each set row in the month's bills (rows whose name ends
+with **), costed with recipe unit costs, divided by the number of sets sold.
 """
 
 from decimal import Decimal
@@ -39,11 +42,22 @@ def link_components(rows: list[dict]) -> dict[str, dict]:
             entry["set_quantity"] += to_decimal(parent["quantity"])
         component = entry["components"].setdefault(row["product_code"], {
             "product_code": row["product_code"], "product_name": component_display_name(row["product_name"]),
-            "quantity": Decimal(0), "amount": Decimal(0)})
+            "quantity": Decimal(0), "priced_quantity": Decimal(0), "amount": Decimal(0)})
+        price = to_decimal(row["total_price"] or 0)
         component["quantity"] += to_decimal(row["quantity"])
-        component["amount"] += to_decimal(row["total_price"] or 0)
-        entry["amount"] += to_decimal(row["total_price"] or 0)
+        component["amount"] += price
+        if price:
+            component["priced_quantity"] += to_decimal(row["quantity"])
+        entry["amount"] += price
     return result
+
+
+def component_prices(linked: dict | None) -> dict[str, Decimal]:
+    """component code -> extra price per unit, for components charged in at least half of their bill rows."""
+    if not linked:
+        return {}
+    return {code: quantize(c["amount"] / c["priced_quantity"]) for code, c in linked["components"].items()
+            if c["priced_quantity"] and c["priced_quantity"] * 2 >= c["quantity"]}
 
 
 def recipe_cost_map(recipes: list[dict], shop: str | None = None) -> dict[str, Decimal]:
@@ -59,22 +73,54 @@ def recipe_cost_map(recipes: list[dict], shop: str | None = None) -> dict[str, D
     return {code: cost for code, (_, cost) in best.items()}
 
 
-def standard_cost(lines: list[dict], costs: dict[str, Decimal]) -> dict:
-    """Standard cost of one set; None when any line has no recipe cost (listed in missing_components)."""
-    missing = sorted({line["product_code"] for line in lines if line["product_code"] not in costs})
-    fixed = Decimal(0)
-    groups: dict[str, list[Decimal]] = {}
+def standard_cost(lines: list[dict], costs: dict[str, Decimal], prices: dict[str, Decimal] | None = None) -> dict:
+    """Standard cost of one set; None when any costed line has no recipe cost (listed in missing_components).
+
+    prices (component_prices) mark upcharge options; standard_extra_price is the price customers always pay
+    on top of the set price (priced fixed lines and groups whose options are all priced).
+    """
+    prices = prices or {}
+    fixed: list[dict] = []
+    groups: dict[str, list[dict]] = {}
     for line in lines:
-        cost = costs.get(line["product_code"])
-        if cost is None:
-            continue
-        line_cost = cost * to_decimal(line["quantity"])
         if line.get("choice_group"):
-            groups.setdefault(line["choice_group"], []).append(line_cost)
+            groups.setdefault(line["choice_group"], []).append(line)
         else:
-            fixed += line_cost
-    total = fixed + sum((sum(options) / len(options) for options in groups.values()), Decimal(0))
-    return {"standard_cost": None if missing or not lines else quantize(total), "missing_components": missing}
+            fixed.append(line)
+    costed, upcharges = list(fixed), []
+    extra = sum((prices.get(line["product_code"], Decimal(0)) * to_decimal(line["quantity"]) for line in fixed),
+                Decimal(0))
+    group_lines: list[list[dict]] = []
+    for group, options in groups.items():
+        free = [line for line in options if line["product_code"] not in prices]
+        if free and len(free) < len(options):
+            upcharges += [{**line, "choice_group": group} for line in options if line["product_code"] in prices]
+            options = free
+        elif not free:
+            extra += sum((prices[line["product_code"]] * to_decimal(line["quantity"]) for line in options),
+                         Decimal(0)) / len(options)
+        group_lines.append(options)
+        costed += options
+    missing = sorted({line["product_code"] for line in costed if line["product_code"] not in costs})
+
+    def line_cost(line: dict) -> Decimal:
+        return costs[line["product_code"]] * to_decimal(line["quantity"])
+
+    total = None
+    if lines and not missing:
+        total = quantize(sum((line_cost(line) for line in fixed), Decimal(0)) + sum(
+            (sum((line_cost(line) for line in options), Decimal(0)) / len(options) for options in group_lines),
+            Decimal(0)))
+    upcharge_options = []
+    for line in upcharges:
+        code, price = line["product_code"], prices[line["product_code"]] * to_decimal(line["quantity"])
+        cost = quantize(line_cost(line)) if code in costs else None
+        upcharge_options.append({
+            "product_code": code, "choice_group": line["choice_group"], "quantity": to_decimal(line["quantity"]),
+            "extra_price": price, "unit_cost": cost,
+            "food_cost_percent": None if cost is None or not price else quantize(cost / price * 100)})
+    return {"standard_cost": total, "missing_components": missing, "standard_extra_price": quantize(extra),
+            "upcharge_options": upcharge_options}
 
 
 def actual_cost(linked: dict | None, costs: dict[str, Decimal]) -> dict:

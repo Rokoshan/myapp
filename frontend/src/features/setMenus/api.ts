@@ -11,6 +11,16 @@ export interface SetMenuLine {
   choice_group: string | null
   quantity: string
   unit_cost?: string | null
+  extra_price?: string | null
+}
+export interface UpchargeOption {
+  product_code: string
+  product_name: string | null
+  choice_group: string
+  quantity: string
+  extra_price: string
+  unit_cost: string | null
+  food_cost_percent: string | null
 }
 export interface SetMenu {
   set_code: string
@@ -23,6 +33,10 @@ export interface SetMenu {
   group_name: string | null
   price_eat_in: string | null
   standard_cost: string | null
+  standard_extra_price: string
+  standard_price: string | null
+  food_cost_percent: string | null
+  upcharge_options: UpchargeOption[]
   missing_components: string[]
   items: SetMenuLine[]
 }
@@ -33,6 +47,7 @@ export interface DetectedComponent {
   amount: string
   per_set: string | null
   unit_cost: string | null
+  extra_price: string | null
 }
 export interface DetectedSet {
   set_code: string
@@ -53,7 +68,10 @@ export interface SetMenuInput {
 const keys = { all: ['set-menus'] as const }
 
 export function useSetMenus() {
-  return useQuery({ queryKey: [...keys.all, 'list'], queryFn: () => api.get<{ items: SetMenu[] }>(PATH) })
+  return useQuery({
+    queryKey: [...keys.all, 'list'],
+    queryFn: () => api.get<{ items: SetMenu[]; price_month: { year: number; month: number } | null }>(PATH),
+  })
 }
 
 export function useDetectedSetMenus(month: dayjs.Dayjs | null) {

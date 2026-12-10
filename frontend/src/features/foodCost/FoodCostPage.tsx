@@ -47,6 +47,8 @@ interface MenuItem extends Partial<RecipeCost> {
   missing_components?: string[]
   actual_missing_components?: string[]
   has_components?: boolean
+  extra_price?: string | null
+  effective_price?: string | null
 }
 interface AverageCost {
   average_food_cost_percent: string | null
@@ -174,7 +176,17 @@ const menuColumns: ColumnsType<MenuItem> = [
         <Tag color="orange">ขาดต้นทุน {missing.length} รายการ</Tag></Tooltip>
       : <Tag color="orange">ยังไม่คิดต้นทุน</Tag>
   } },
-  { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: formatMoney },
+  { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: (price, row) =>
+    row.is_set && Number(row.extra_price) ? (
+      <Tooltip title={`ราคา Set ${formatMoney(price)} + ${row.cost_source === 'actual'
+        ? 'ที่ลูกค้าจ่ายเพิ่มเฉลี่ยต่อ Set (รายการ ** ในบิล)' : 'ตัวเลือกที่มีราคาทุกครั้ง'} ${formatMoney(row.extra_price)}`}>
+        <Space orientation="vertical" size={0} style={{ alignItems: 'flex-end' }}>
+          <b>{formatMoney(row.effective_price)}</b>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {formatMoney(price)} + {formatMoney(row.extra_price)}
+          </Typography.Text>
+        </Space>
+      </Tooltip>) : formatMoney(price) },
   { title: 'Food Cost %', dataIndex: 'food_cost_percent', align: 'center', width: 120, render: percentTag },
   { title: 'ขายในเดือน (จำนวน)', dataIndex: 'sold_quantity', align: 'right', width: 140, render: formatQuantity },
   { title: 'ยอดขาย', dataIndex: 'sold_amount', align: 'right', width: 130, render: formatMoney },
@@ -251,7 +263,7 @@ function BranchCost() {
           <Statistic title="ต้นทุนเฉลี่ยทั้งหมด" value={data?.average_food_cost_percent ?? '-'}
             suffix={data?.average_food_cost_percent == null ? undefined : '%'} />
           <Typography.Text type="secondary">
-            ต้นทุน ณ {formatDate(data?.cost_date)} · Food Cost % = ต้นทุน / ราคาทานที่ร้าน
+            ต้นทุน ณ {formatDate(data?.cost_date)} · Food Cost % = ต้นทุน / ราคาทานที่ร้าน (Set รวมเงินที่ลูกค้าจ่ายเพิ่ม)
             <br />ต้นทุนเฉลี่ย = Σ(ต้นทุน × จำนวนขาย) / Σ(ราคาทานที่ร้าน × จำนวนขาย)
           </Typography.Text>
         </Space>

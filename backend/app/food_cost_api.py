@@ -12,7 +12,8 @@ GET /api/v1/food-cost/branch?year=&month=&shop=: menus of the month's product sn
     month without a recipe are listed separately; BH codes outside the catalog go to branch_materials.
     Set components (bill lines whose name ends with **) are not counted as menu sales; active set menus
     (see app/set_menu_api.py) appear as menus costed from the components on the month's bills (actual) or,
-    if that is unavailable, from their definition (standard).
+    if that is unavailable, from their definition (standard). A set's food cost % uses its average selling
+    price (effective_price = eat-in price + what customers paid for ** components per set sold).
 Decimals are exact JSON strings.
 """
 
@@ -29,7 +30,9 @@ from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.recipe_repository import open_connection
 from app.services.recipe_costing import find_unit, quantize, to_decimal
 from app.services.recipe_service import thai_today
-from app.services.set_menu_cost import actual_cost, link_components, recipe_cost_map, standard_cost
+from app.services.set_menu_cost import (
+    actual_cost, component_prices, link_components, recipe_cost_map, standard_cost,
+)
 
 router = APIRouter(prefix="/api/v1/food-cost", tags=["food-cost"])
 NOT_IN_CATALOG = "ไม่อยู่ในรายการสินค้า"
@@ -81,12 +84,14 @@ def food_cost_percent(unit_cost: Decimal | None, price: Decimal | None) -> Decim
 
 
 def average_food_cost(items: list[dict]) -> dict:
-    """Sales-weighted food cost % = sum(unit_cost x sold) / sum(price_eat_in x sold) over menus with
-    a cost, an eat-in price and sales in the month; sold_cost / sold_amount total every menu with a cost and sales."""
+    """Sales-weighted food cost % = sum(unit_cost x sold) / sum(price x sold) over menus with
+    a cost, a price and sales in the month, where price is a set's average selling price (effective_price,
+    including paid components) or the eat-in price; sold_cost / sold_amount total every menu with a cost and sales."""
     cost = price = sold_cost = sold_amount = Decimal(0)
     counted = 0
     for item in items:
-        unit_cost, unit_price = item.get("unit_cost"), item.get("price_eat_in")
+        unit_cost = item.get("unit_cost")
+        unit_price = item.get("effective_price") or item.get("price_eat_in")
         sold = _decimal(item.get("sold_quantity"))
         if unit_cost is None or not sold or sold <= 0:
             continue
@@ -245,18 +250,26 @@ def branch(
     for set_menu in set_menus:
         code = set_menu["set_code"]
         sold_row = sold(code)
-        cost = {**standard_cost(set_menu["items"], costs), **actual_cost(linked_sets.get(code), costs)}
-        unit_cost = cost["actual_cost"] if cost["actual_cost"] is not None else cost["standard_cost"]
+        linked = linked_sets.get(code)
+        cost = {**standard_cost(set_menu["items"], costs, component_prices(linked)), **actual_cost(linked, costs)}
+        is_actual = cost["actual_cost"] is not None
+        unit_cost = cost["actual_cost"] if is_actual else cost["standard_cost"]
         if sold_row["sold_amount"] is not None and cost["component_amount"]:
             # Priced components (e.g. drinks of a combo) are part of the set's revenue.
             sold_row["sold_amount"] += cost["component_amount"]
         item = placement(code, set_menu["set_name"])
+        # Average selling price per set: the set price plus what customers paid for components.
+        sets_sold = _decimal(sold_row["sold_quantity"]) or cost["actual_set_quantity"]
+        extra_price = (quantize(cost["component_amount"] / sets_sold) if is_actual and sets_sold
+                       else Decimal(0) if is_actual else cost["standard_extra_price"])
+        effective_price = item["price_eat_in"] + extra_price if item["price_eat_in"] is not None else None
         with_recipe.append({
             **item, **sold_row, **cost, "is_set": True,
             "set_name": set_menu["set_name"], "unit_cost": unit_cost, "output_unit_code": "SET",
-            "cost_source": None if unit_cost is None else "actual" if cost["actual_cost"] is not None else "standard",
+            "cost_source": None if unit_cost is None else "actual" if is_actual else "standard",
+            "extra_price": extra_price, "effective_price": effective_price,
             "sold_cost": sold_cost(unit_cost, sold_row["sold_quantity"]),
-            "food_cost_percent": food_cost_percent(unit_cost, item["price_eat_in"])})
+            "food_cost_percent": food_cost_percent(unit_cost, effective_price)})
     without_recipe, branch_materials = [], []
     for code, row in sales.items():
         if not code or code in recipe_codes:

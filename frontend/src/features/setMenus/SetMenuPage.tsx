@@ -60,6 +60,7 @@ function SetLines({ lines }: { lines: SetMenuLine[] }) {
       {l.product_code} {l.product_name ?? ''}{Number(l.quantity) !== 1 && ` ×${formatQuantity(l.quantity)}`}
       {' '}{l.unit_cost == null ? <Tag color="orange">ไม่มีต้นทุน</Tag>
         : <Typography.Text type="secondary">({formatMoney(l.unit_cost)})</Typography.Text>}
+      {l.extra_price != null && <Tag color="gold" style={{ marginLeft: 4 }}>+{formatMoney(l.extra_price)}</Tag>}
     </span>
   )
   return (
@@ -112,7 +113,8 @@ function SetMenuModal({ editing, codeOptions, onClose }: {
         </Space>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
           ส่วนประกอบที่ "กลุ่มตัวเลือก" ว่าง = ได้ทุกครั้ง · ส่วนประกอบที่กลุ่มเดียวกัน = ลูกค้าเลือก 1 อย่าง
-          (ต้นทุนมาตรฐานใช้ค่าเฉลี่ยของตัวเลือก)
+          (ต้นทุนมาตรฐานใช้ค่าเฉลี่ยของตัวเลือก) · ตัวเลือกที่ลูกค้าจ่ายเพิ่ม (ดูจากราคา ** ในบิล) ไม่รวมในค่าเฉลี่ย
+          และแสดงแยก ส่วนกลุ่มที่ทุกตัวเลือกมีราคา ราคาเฉลี่ยจะรวมเป็นราคาขายของ Set
         </Typography.Paragraph>
         <Form.List name="items" rules={[{
           validator: async (_, items?: unknown[]) => {
@@ -172,7 +174,9 @@ export function SetMenuPage() {
     <>
       <section className="page-heading"><div className="eyebrow">SET MENU</div><h1>Set Menu โปรโมชั่น</h1>
         <p>กำหนดส่วนประกอบของ Set เพื่อคิดต้นทุนในหน้า Food Cost · ในบิล POS ส่วนประกอบของ Set คือรายการที่ชื่อลงท้ายด้วย **
-          ซึ่งจะไม่ถูกนับเป็นยอดขายของเมนูปกติ</p></section>
+          ซึ่งจะไม่ถูกนับเป็นยอดขายของเมนูปกติ · ราคาของรายการ ** (เช่น +250) ถูกนับเป็นราคาขายของ Set
+          โดยต้นทุนมาตรฐาน/ตัวเลือกเพิ่มเงินอ้างอิงราคาในบิลเดือน {sets.data?.price_month
+            ? `${sets.data.price_month.month}/${sets.data.price_month.year}` : 'ล่าสุด'}</p></section>
       <Space orientation="vertical" size={16} style={{ width: '100%' }}>
         <Card title="Set Menu ที่กำหนดแล้ว" extra={canEdit && (
           <Button type="primary" icon={<PlusOutlined />}
@@ -181,7 +185,7 @@ export function SetMenuPage() {
           </Button>)}>
           <ErrorAlert error={sets.error} />
           <Table<SetMenu> rowKey="set_code" loading={sets.isFetching} dataSource={sets.data?.items ?? []}
-            pagination={false} scroll={{ x: 1000 }} locale={{ emptyText: 'ยังไม่มี Set Menu · เลือก "กำหนด Set" จากรายการที่พบในบิลด้านล่าง' }}
+            pagination={false} scroll={{ x: 1500 }} locale={{ emptyText: 'ยังไม่มี Set Menu · เลือก "กำหนด Set" จากรายการที่พบในบิลด้านล่าง' }}
             columns={[
               { title: 'รหัส Set', dataIndex: 'set_code', width: 110 },
               { title: 'ชื่อ', render: (_, row) => (
@@ -192,7 +196,21 @@ export function SetMenuPage() {
                 ? formatMoney(row.standard_cost)
                 : <Tooltip title={`ยังไม่มีต้นทุนสูตร: ${row.missing_components.join(', ')}`}>
                   <Tag color="orange">ขาดต้นทุน {row.missing_components.length} รายการ</Tag></Tooltip> },
-              { title: 'ราคาทานที่ร้าน', dataIndex: 'price_eat_in', align: 'right', width: 130, render: formatMoney },
+              { title: 'ราคาขาย Set', align: 'right', width: 130, render: (_, row) => row.standard_price == null ? '-'
+                : Number(row.standard_extra_price) ? (
+                  <Tooltip title={`ราคา ${formatMoney(row.price_eat_in)} + ตัวเลือกที่มีราคาทุกครั้ง ${formatMoney(row.standard_extra_price)}`}>
+                    {formatMoney(row.standard_price)}</Tooltip>) : formatMoney(row.standard_price) },
+              { title: 'Food Cost %', align: 'right', width: 110, render: (_, row) => row.food_cost_percent == null
+                ? '-' : `${formatMoney(row.food_cost_percent)}%` },
+              { title: 'ตัวเลือกเพิ่มเงิน', width: 260, render: (_, row) => row.upcharge_options.length ? (
+                <Space orientation="vertical" size={0}>{row.upcharge_options.map((o) => (
+                  <span key={`${o.choice_group}-${o.product_code}`}>
+                    {o.product_code} {o.product_name ?? ''} <Tag color="gold">+{formatMoney(o.extra_price)}</Tag>
+                    <Typography.Text type="secondary">
+                      ต้นทุน {o.unit_cost == null ? '-' : formatMoney(o.unit_cost)}
+                      {o.food_cost_percent != null && ` (${formatMoney(o.food_cost_percent)}%)`}
+                    </Typography.Text>
+                  </span>))}</Space>) : '-' },
               { title: 'แก้ไขล่าสุด', width: 170, render: (_, row) => (
                 <Space orientation="vertical" size={0}>{formatDateTime(row.updated_at)}
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>{row.updated_by}</Typography.Text></Space>) },
@@ -223,6 +241,7 @@ export function SetMenuPage() {
                 <Space orientation="vertical" size={0}>{row.components.map((c) => (
                   <span key={c.product_code}>
                     {c.product_code} {c.product_name} <Typography.Text type="secondary">×{formatQuantity(c.per_set)}</Typography.Text>
+                    {c.extra_price != null && <Tag color="gold" style={{ marginLeft: 4 }}>+{formatMoney(c.extra_price)}</Tag>}
                     {c.unit_cost == null && <Tag color="orange" style={{ marginLeft: 4 }}>ไม่มีต้นทุน</Tag>}
                   </span>))}</Space>) },
               { title: 'สถานะ', width: 120, render: (_, row) => row.defined
