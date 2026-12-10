@@ -12,6 +12,7 @@ import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
 import { RecipeImportPage } from './features/recipes/RecipeImportPage'
 import { RecipeListPage } from './features/recipes/RecipeListPage'
 import { NewVersionPage, VersionPage } from './features/recipes/VersionEditorPage'
+import { SetMenuPage } from './features/setMenus/SetMenuPage'
 import { WeeklyOrderMissingBranchesPage } from './features/weeklyOrders/WeeklyOrderMissingBranchesPage'
 
 function NotFound() {
@@ -51,6 +52,7 @@ const router = createBrowserRouter([
           ] },
           { element: <RequirePermission permission="food_cost.view" />, children: [
             { path: 'food-cost', element: <FoodCostPage /> },
+            { path: 'set-menus', element: <SetMenuPage /> },
           ] },
           { element: <RequirePermission admin />, children: [
             { path: 'ingredients', element: <IngredientAdminPage /> },

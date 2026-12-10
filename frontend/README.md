@@ -105,6 +105,8 @@ src/
 | `/recipes/:recipeId/versions/new` | สร้างร่างแรกของสูตร |
 | `/recipe-versions/:versionId` | แก้ร่าง หรือดูเวอร์ชันที่ Publish แล้ว พร้อมคำนวณต้นทุนแบบไม่บันทึก |
 | `/recipe-imports` | นำเข้าสูตรจาก Excel: ดาวน์โหลด Template ตรวจไฟล์ ดูต้นทุนตัวอย่าง แล้วสร้างเป็นร่าง |
+| `/food-cost` | ต้นทุนสูตรครัวกลาง และ Food Cost % เมนูสาขา (รวม Set Menu) |
+| `/set-menus` | กำหนดส่วนประกอบ Set Menu โปรโมชั่น และดู Set ที่พบในบิล (รายการชื่อลงท้าย `**`) ต้องมี `food_cost.view` + `scope.branch`; แก้ไขต้องมี `recipes.edit` |
 
 ## API ที่ Backend ต้องมี
 
@@ -113,6 +115,10 @@ src/
 Material Cost ใช้ `GET /api/v1/material-cost/ingredients` สำหรับตัวเลือก และ
 `POST /api/v1/material-cost/report` ด้วย `{year, month, codes, page, page_size}`
 (`codes: null` = ทั้งหมด, `[]` = ไม่มีรายการ) คืน `{items, total, year, month}`
+
+Set Menu ใช้ `GET /api/v1/set-menus`, `GET /api/v1/set-menus/detected?year&month`,
+`PUT /api/v1/set-menus/{set_code}` ด้วย `{set_name, note, is_active, items:[{product_code, choice_group, quantity}]}`
+(`choice_group` เดียวกัน = เลือก 1 อย่าง, ต้นทุนมาตรฐานใช้ค่าเฉลี่ย) และ `DELETE /api/v1/set-menus/{set_code}`
 ใช้เดือนตาม Asia/Bangkok และปี ค.ศ. แสดงทุกประวัติที่เริ่มมีผลในเดือนนั้น ไม่รวมราคาจากเดือนก่อนและไม่ใช่ยอดซื้อ/เบิกรวม
 วัตถุดิบที่ไม่มีประวัติในเดือนจะแสดงข้อความและราคา `null` ไม่ใช่ 0; ราคา / หน่วยราคา = amount / quantity และราคา / หน่วยฐาน = amount / baseQuantity
 ไม่รวมราคาของต่างหน่วยเป็นยอดรวมที่ไม่มีความหมาย

@@ -10,6 +10,9 @@ GET /api/v1/food-cost/branch?year=&month=&shop=: menus of the month's product sn
     average food cost %. Branch recipes outside the catalog whose code starts with BH (central kitchen
     materials) are returned as material_recipes with costs per document_transactions unit. Menus sold that
     month without a recipe are listed separately; BH codes outside the catalog go to branch_materials.
+    Set components (bill lines whose name ends with **) are not counted as menu sales; active set menus
+    (see app/set_menu_api.py) appear as menus costed from the components on the month's bills (actual) or,
+    if that is unavailable, from their definition (standard).
 Decimals are exact JSON strings.
 """
 
@@ -26,6 +29,7 @@ from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.recipe_repository import open_connection
 from app.services.recipe_costing import find_unit, quantize, to_decimal
 from app.services.recipe_service import thai_today
+from app.services.set_menu_cost import actual_cost, link_components, recipe_cost_map, standard_cost
 
 router = APIRouter(prefix="/api/v1/food-cost", tags=["food-cost"])
 NOT_IN_CATALOG = "ไม่อยู่ในรายการสินค้า"
@@ -194,6 +198,8 @@ def branch(
         products = repo.snapshot_products(snapshot["year"], snapshot["month"]) if snapshot else []
         recipes = repo.recipe_costs("BRANCH", today)
         sales = {row["product_code"]: row for row in repo.monthly_sales(*_month_range(year, month), shop)}
+        set_menus = repo.list_sets(active_only=True)
+        linked_sets = link_components(repo.set_component_rows(*_month_range(year, month), shop))
 
     catalog = {str(p["product_code"]).strip(): p for p in products}
 
@@ -215,10 +221,16 @@ def branch(
         # Codes outside the product catalog starting with BH are central kitchen materials sold to branches.
         return item["group_name"] == NOT_IN_CATALOG and item["product_code"].upper().startswith(MATERIAL_PREFIX)
 
+    def sold_cost(unit_cost: Decimal | None, sold_quantity) -> Decimal | None:
+        return quantize(unit_cost * to_decimal(sold_quantity)) if unit_cost is not None and sold_quantity else None
+
+    set_codes = {s["set_code"] for s in set_menus}
     with_recipe, material_rows = [], []
-    recipe_codes = set()
+    recipe_codes = set(set_codes)
     for row in recipes:
         code = row["recipe_code"]
+        if code in set_codes:
+            continue
         recipe_codes.add(code)
         item = placement(code, row["recipe_name"])
         if is_material(item):
@@ -226,16 +238,30 @@ def branch(
             continue
         unit_cost = None if row["unit_cost"] is None else to_decimal(row["unit_cost"])
         sold_row = sold(code)
-        sold_quantity = sold_row["sold_quantity"]
         with_recipe.append({**item, **_recipe_row(row), **sold_row,
-                            "sold_cost": quantize(unit_cost * to_decimal(sold_quantity))
-                            if unit_cost is not None and sold_quantity else None,
+                            "sold_cost": sold_cost(unit_cost, sold_row["sold_quantity"]),
                             "food_cost_percent": food_cost_percent(unit_cost, item["price_eat_in"])})
+    costs = recipe_cost_map(recipes, shop)
+    for set_menu in set_menus:
+        code = set_menu["set_code"]
+        sold_row = sold(code)
+        cost = {**standard_cost(set_menu["items"], costs), **actual_cost(linked_sets.get(code), costs)}
+        unit_cost = cost["actual_cost"] if cost["actual_cost"] is not None else cost["standard_cost"]
+        if sold_row["sold_amount"] is not None and cost["component_amount"]:
+            # Priced components (e.g. drinks of a combo) are part of the set's revenue.
+            sold_row["sold_amount"] += cost["component_amount"]
+        item = placement(code, set_menu["set_name"])
+        with_recipe.append({
+            **item, **sold_row, **cost, "is_set": True,
+            "set_name": set_menu["set_name"], "unit_cost": unit_cost, "output_unit_code": "SET",
+            "cost_source": None if unit_cost is None else "actual" if cost["actual_cost"] is not None else "standard",
+            "sold_cost": sold_cost(unit_cost, sold_row["sold_quantity"]),
+            "food_cost_percent": food_cost_percent(unit_cost, item["price_eat_in"])})
     without_recipe, branch_materials = [], []
     for code, row in sales.items():
         if not code or code in recipe_codes:
             continue
-        item = {**placement(code, row["product_name"]), **sold(code)}
+        item = {**placement(code, row["product_name"]), **sold(code), "has_components": code in linked_sets}
         (branch_materials if is_material(item) else without_recipe).append(item)
     branch_materials.sort(key=lambda i: i["product_code"])
     material_recipes = []

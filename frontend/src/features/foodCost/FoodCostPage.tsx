@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Alert, Badge, Card, Collapse, DatePicker, Empty, Flex, Input, Radio, Skeleton, Space, Statistic, Table, Tag, Typography } from 'antd'
+import { Alert, Badge, Card, Collapse, DatePicker, Empty, Flex, Input, Radio, Skeleton, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useMemo, useState } from 'react'
@@ -40,6 +40,13 @@ interface MenuItem extends Partial<RecipeCost> {
   sold_amount: string | null
   food_cost_percent?: string | null
   sold_cost?: string | null
+  is_set?: boolean
+  cost_source?: 'actual' | 'standard' | null
+  standard_cost?: string | null
+  actual_cost?: string | null
+  missing_components?: string[]
+  actual_missing_components?: string[]
+  has_components?: boolean
 }
 interface AverageCost {
   average_food_cost_percent: string | null
@@ -87,9 +94,10 @@ function percentTag(value: string | null | undefined) {
   return <Tag color={percent > 35 ? 'red' : percent > 30 ? 'orange' : 'green'}>{formatMoney(value)}%</Tag>
 }
 
-function RecipeCodeLink({ row }: { row: { recipe_id?: number; recipe_code?: string; product_code?: string } }) {
+function RecipeCodeLink({ row }: { row: { recipe_id?: number; recipe_code?: string; product_code?: string; is_set?: boolean } }) {
   const canView = usePermission('recipes.view')
   const code = row.recipe_code ?? row.product_code
+  if (row.is_set) return <Link to="/set-menus">{code}</Link>
   return canView && row.recipe_id ? <Link to={`/recipes/${row.recipe_id}`}>{code}</Link> : <>{code}</>
 }
 
@@ -152,10 +160,20 @@ function CentralKitchenCost() {
 const menuColumns: ColumnsType<MenuItem> = [
   { title: 'รหัสสินค้า / สูตร', dataIndex: 'product_code', width: 130, render: (_, row) => <RecipeCodeLink row={row} /> },
   { title: 'ชื่อเมนู', dataIndex: 'product_name', render: (name: string | null, row) => (
-    <Space size={4}>{name ?? row.recipe_name ?? '-'}{row.branch_key && <Tag>สาขา {row.branch_key}</Tag>}</Space>) },
-  { title: 'เวอร์ชัน', width: 150, render: (_, row) => versionText(row) },
-  { title: 'ต้นทุน / หน่วย', align: 'right', width: 140, render: (_, row) => row.unit_cost == null
-    ? <Tag color="orange">ยังไม่คิดต้นทุน</Tag> : `${formatMoney(row.unit_cost)} / ${row.output_unit_code}` },
+    <Space size={4}>{row.is_set && <Tag color="purple">Set</Tag>}{name ?? row.recipe_name ?? '-'}
+      {row.branch_key && <Tag>สาขา {row.branch_key}</Tag>}</Space>) },
+  { title: 'เวอร์ชัน', width: 150, render: (_, row) => !row.is_set ? versionText(row)
+    : row.cost_source === 'actual'
+      ? <Tooltip title={`ต้นทุนมาตรฐาน ${formatMoney(row.standard_cost)}`}><Tag color="blue">ต้นทุนจริงจากบิล</Tag></Tooltip>
+      : row.cost_source === 'standard' ? <Tag>ต้นทุนมาตรฐาน</Tag> : '-' },
+  { title: 'ต้นทุน / หน่วย', align: 'right', width: 140, render: (_, row) => {
+    if (row.unit_cost != null) return `${formatMoney(row.unit_cost)} / ${row.output_unit_code}`
+    const missing = [...new Set([...(row.missing_components ?? []), ...(row.actual_missing_components ?? [])])]
+    return row.is_set && missing.length
+      ? <Tooltip title={`ส่วนประกอบที่ยังไม่มีต้นทุนสูตร: ${missing.join(', ')}`}>
+        <Tag color="orange">ขาดต้นทุน {missing.length} รายการ</Tag></Tooltip>
+      : <Tag color="orange">ยังไม่คิดต้นทุน</Tag>
+  } },
   { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: formatMoney },
   { title: 'Food Cost %', dataIndex: 'food_cost_percent', align: 'center', width: 120, render: percentTag },
   { title: 'ขายในเดือน (จำนวน)', dataIndex: 'sold_quantity', align: 'right', width: 140, render: formatQuantity },
@@ -165,7 +183,8 @@ const menuColumns: ColumnsType<MenuItem> = [
 
 const unrecipedColumns: ColumnsType<MenuItem> = [
   { title: 'รหัสสินค้า', dataIndex: 'product_code', width: 130 },
-  { title: 'ชื่อเมนู', dataIndex: 'product_name', render: (name: string | null) => name ?? '-' },
+  { title: 'ชื่อเมนู', dataIndex: 'product_name', render: (name: string | null, row) => (
+    <Space size={4}>{name ?? '-'}{row.has_components && <Link to="/set-menus"><Tag color="purple">Set ยังไม่กำหนด</Tag></Link>}</Space>) },
   { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: formatMoney },
   { title: 'จำนวนที่ขาย', dataIndex: 'sold_quantity', align: 'right', width: 130, render: formatQuantity },
   { title: 'ยอดขาย', dataIndex: 'sold_amount', align: 'right', width: 140, render: formatMoney },
@@ -243,12 +262,15 @@ function BranchCost() {
       </Card>
       <ErrorAlert error={query.error} />
       <Card title="เมนูที่มีสูตร (แยกตามหมวดหมู่)" loading={query.isLoading && !data} extra={
+        <Space wrap>
+        <Link to="/set-menus">จัดการ Set Menu</Link>
         <Radio.Group optionType="button" buttonStyle="solid" value={menuView}
           onChange={(e) => setMenuView(e.target.value)}
           options={[
             { value: 'products', label: `สินค้าขาย (${data?.recipe_count ?? 0})` },
             { value: 'materials', label: `วัตถุดิบสาขา (${data?.material_recipes.length ?? 0})` },
-          ]} />}>
+          ]} />
+        </Space>}>
         {menuView === 'products' ? (
           <Space orientation="vertical" size={12} style={{ width: '100%' }}>
             <Radio.Group optionType="button" value={shop ?? 'ALL'}

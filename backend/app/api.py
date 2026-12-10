@@ -24,6 +24,7 @@ Portal ingredient writes require admin; recipe permissions are view/edit/publish
 Data scopes scope.central_kitchen / scope.branch limit recipe types (none set = both);
 admins manage accounts at /api/v1/admin/users.
 Food cost (food_cost.view + scope): /api/v1/food-cost/central-kitchen and /branch; see app/food_cost_api.py.
+Promotion set menus (read food_cost.view, write recipes.edit; scope.branch): /api/v1/set-menus; see app/set_menu_api.py.
 Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
 Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-branches; see app/weekly_orders_api.py.
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
@@ -60,6 +61,7 @@ from app.api_models import (
 from app.logging_config import configure_logging
 from app.portal_auth import COOKIE, require_permission, router as auth_router, users_router
 from app.food_cost_api import router as food_cost_router
+from app.set_menu_api import router as set_menu_router
 from app.material_cost_api import router as material_cost_router
 from app.recipe_api import router as recipe_router
 from app.weekly_orders_api import router as weekly_orders_router
@@ -503,6 +505,7 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(material_cost_router)
 app.include_router(food_cost_router)
+app.include_router(set_menu_router)
 app.include_router(weekly_orders_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 

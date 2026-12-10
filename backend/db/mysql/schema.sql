@@ -182,6 +182,29 @@ CREATE TABLE IF NOT EXISTS weekly_order_missing_branches (
     PRIMARY KEY (delivery_week_start, branch)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Promotion set menus for the Food Cost page. In POS bills a set row is followed by its components,
+-- whose product_name ends with "**" (usually priced 0). Lines sharing a choice_group are
+-- "pick one of" options; choice_group NULL = always included. The API also creates these tables.
+CREATE TABLE IF NOT EXISTS set_menus (
+    set_code VARCHAR(100) NOT NULL PRIMARY KEY,
+    set_name VARCHAR(255) NULL,
+    note VARCHAR(500) NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    updated_by VARCHAR(64) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS set_menu_items (
+    set_code VARCHAR(100) NOT NULL,
+    line_no SMALLINT UNSIGNED NOT NULL,
+    product_code VARCHAR(100) NOT NULL,
+    choice_group VARCHAR(50) NULL,
+    quantity DECIMAL(15,3) NOT NULL DEFAULT 1,
+    PRIMARY KEY (set_code, line_no),
+    CONSTRAINT fk_set_menu_items_set FOREIGN KEY (set_code) REFERENCES set_menus (set_code) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS ending_template (
     material_code VARCHAR(15) NOT NULL,
     material_name VARCHAR(255) NOT NULL,

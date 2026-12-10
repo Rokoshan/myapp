@@ -1,12 +1,13 @@
-"""Read-only MySQL queries for the Food Cost page (recipe costings, product snapshots, sales)."""
+"""Read-only MySQL queries for the Food Cost page (recipe costings, product snapshots, sales, set menus)."""
 
 import json
 from datetime import date
 
-from app.repositories.recipe_repository import EFFECTIVE_VERSION_ID, RecipeRepository
+from app.repositories.recipe_repository import EFFECTIVE_VERSION_ID
+from app.repositories.set_menu_repository import COMPONENT_NAME_SQL, SetMenuRepository
 
 
-class FoodCostRepository(RecipeRepository):
+class FoodCostRepository(SetMenuRepository):
     def recipe_costs(self, recipe_type: str, today: date) -> list[dict]:
         """Active recipes of a type with the version effective today and its latest stored costing
         (cost branch = the recipe's own branch scope) dated on or before today."""
@@ -60,12 +61,14 @@ class FoodCostRepository(RecipeRepository):
         return list(products.values())
 
     def monthly_sales(self, start: date, end: date, branch_key: str | None = None) -> list[dict]:
-        """Quantity and amount sold per product_code with bill_date in [start, end), optionally one branch."""
+        """Quantity and amount sold per product_code with bill_date in [start, end), optionally one branch.
+        Set components (name ending with **) are excluded; they belong to the set row before them."""
         branch = " AND b.branch_key = %s" if branch_key else ""
         return self._all(
             "SELECT p.product_code, MAX(p.product_name) AS product_name, SUM(p.quantity) AS quantity, "
             "SUM(p.total_price) AS amount FROM sales_bill_product p JOIN sales_bill b ON b.bill_id = p.bill_id "
-            f"WHERE b.bill_date >= %s AND b.bill_date < %s{branch} GROUP BY p.product_code",
+            f"WHERE b.bill_date >= %s AND b.bill_date < %s{branch} "
+            f"AND NOT {COMPONENT_NAME_SQL.format(column='p.product_name')} GROUP BY p.product_code",
             (start, end, branch_key) if branch_key else (start, end))
 
     def sales_shops(self) -> list[dict]:

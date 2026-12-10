@@ -32,6 +32,7 @@ export function AppLayout() {
     : pathname.startsWith('/recipe') ? '/recipes'
     : pathname.startsWith('/material-cost') ? '/material-cost'
     : pathname.startsWith('/food-cost') ? '/food-cost'
+    : pathname.startsWith('/set-menus') ? '/set-menus'
     : pathname.startsWith('/users') ? '/users'
     : pathname.startsWith('/ingredients') ? '/ingredients' : '/'
   return (
@@ -49,6 +50,8 @@ export function AppLayout() {
         ...(user?.permissions.includes('recipes.edit') ? [{ key: '/recipe-imports', label: <Link to="/recipe-imports">Recipe Import</Link> }] : []),
         ...(user?.permissions.includes('material_cost.view') ? [{ key: '/material-cost', label: <Link to="/material-cost">Material Cost</Link> }] : []),
         ...(user?.permissions.includes('food_cost.view') ? [{ key: '/food-cost', label: <Link to="/food-cost">Food Cost</Link> }] : []),
+                ...(user?.permissions.includes('food_cost.view') && user.permissions.includes('scope.branch')
+                  ? [{ key: '/set-menus', label: <Link to="/set-menus">Set Menu</Link> }] : []),
         ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">Ingredients</Link> }] : []),
         ...(user?.admin ? [{ key: '/users', label: <Link to="/users">Users</Link> }] : []),
       ]} />
