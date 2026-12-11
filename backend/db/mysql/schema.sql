@@ -98,6 +98,20 @@ CREATE TABLE sales_bill_product (
         REFERENCES sales_bill (bill_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Completeness of each imported branch-day (see backend/app/services/sales_completeness.py).
+CREATE TABLE IF NOT EXISTS sales_import_status (
+    branch_key VARCHAR(3) NOT NULL,
+    sale_date DATE NOT NULL,
+    bill_count INT UNSIGNED NOT NULL,
+    expected_count DECIMAL(10,1) NULL,
+    status ENUM('complete', 'suspect', 'final') NOT NULL,
+    attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    first_checked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_checked_at DATETIME NOT NULL,
+    PRIMARY KEY (branch_key, sale_date),
+    KEY ix_sales_import_status_status (status, sale_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE shopinfo (
     branchkey VARCHAR(2) NOT NULL,
     branch VARCHAR(255) NOT NULL,

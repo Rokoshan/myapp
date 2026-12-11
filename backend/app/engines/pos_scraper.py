@@ -17,6 +17,10 @@ if str(root_dir) not in sys.path:
 from dotenv import load_dotenv
 from app.repositories.transaction_repository import TransactionRepository
 from app.repositories.weekly_orders_repository import EXCLUDED_REPORT_BRANCH
+from app.repositories.sales_import_status_repository import SalesImportStatusRepository
+from app.services.sales_completeness import (
+    FINAL as FINAL_STATUS, SUSPECT as SUSPECT_STATUS, CompletenessRules, final_low_email, next_status, plan_sales_days,
+)
 from app.services.sending_email import EmailSender, recipients_from_env
 from app.services.import_ending_template import import_ending_template, except_count_branches
 from datetime import datetime, date, tzinfo, timedelta
@@ -504,65 +508,108 @@ class POSScraper(BaseScraper):
             current_day = 0
         logger.info("Sales import started run_id=%s month=%02d year=%d concurrency=%d", run_id, month, year, max_concurrency)
         
-        month_full_text = date(year, month, 1).strftime('%B')
-        branches = self.tran_repo.execute_custom_query(query='SELECT * from shopinfo WHERE branchkey <> "1"', to_df=True).to_dict(orient='index')
-        
-        #ดึงข้อมูลยอดขายทั้งหมดของเดือนนั้นๆ เพื่อดูว่าขาดวันไหนแล้วอัพเดตจนถึงวันปัจจุบัน
-        df = self.tran_repo.get_sales_by_month(month, year)
-        logger.info("Sales import loaded existing data run_id=%s branches=%d bills=%d", run_id, len(branches), len(df))
-        
+        branches = self.tran_repo.execute_custom_query(
+            query='SELECT * from shopinfo WHERE branchkey <> "1"', to_df=True).to_dict(orient='records')
+        rules = CompletenessRules.from_env()
+        status_repo = SalesImportStatusRepository()
+        today = datetime.now(ZoneInfo("Asia/Bangkok")).date()
+        month_dates = [date(year, month, day) for day in range(1, current_day + 1)]
+        # Suspect days of the previous month are still retried at the start of a new month.
+        carried = await asyncio.to_thread(
+            status_repo.suspect_days, date(year, month, 1), date(year, month, 1) - timedelta(days=31),
+        ) if requested_month == current_month else {}
+        logger.info("Sales import loaded branches run_id=%s branches=%d carried_suspects=%d rules=%s",
+                    run_id, len(branches), sum(map(len, carried.values())), rules)
+
         logged_in = False
         failed_days = 0
-        for branch in branches.items(): #(0, {'branchkey': '10', 'branch': 'Terminal21 Rama3'})
-            branch_dict = branch[1]
-            if df.empty:
-                logger.debug("No existing monthly bills run_id=%s branch=%s", run_id, branch_dict['branchkey'])
-            else:
-                branch_df = df[df['branch_key'] == branch_dict['branchkey']]
-            
-            existing_days = set(pd.to_datetime(branch_df['bill_date']).dt.day) if not df.empty else set()
-            missing_days = [day for day in range(1, current_day + 1) if day not in existing_days]
-            
-            if len(missing_days) == 0:
-                logger.info("Sales branch skipped run_id=%s branch=%s reason=no_missing_days", run_id, branch_dict['branchkey'])
+        finalized: list[dict] = []
+        for branch_dict in branches:
+            branch_key = str(branch_dict['branchkey'])
+            dates = sorted({*month_dates, *carried.get(branch_key, [])})
+            opening = pd.to_datetime(branch_dict.get('opening_date'), errors='coerce')
+            if not pd.isna(opening):
+                dates = [day for day in dates if day >= opening.date()]
+            if not dates:
                 continue
-            else:
-                if not logged_in:
-                    self.page = await self.login()
-                    logged_in = True
-                logger.info("Sales branch planned run_id=%s branch=%s missing_days=%s", run_id, branch_dict['branchkey'], missing_days)
-            
+            history_start = dates[0] - timedelta(days=rules.history_days)
+            statuses = await asyncio.to_thread(status_repo.statuses, branch_key, dates[0], dates[-1])
+            counts = await asyncio.to_thread(status_repo.bill_counts, branch_key, history_start, dates[-1])
+            to_scrape, checked = plan_sales_days(
+                branch_key, dates, statuses, counts, today, datetime.now(ZoneInfo("Asia/Bangkok")).replace(tzinfo=None),
+                rules,
+            )
+            await asyncio.to_thread(status_repo.save, checked)
+
+            if not to_scrape:
+                logger.info("Sales branch skipped run_id=%s branch=%s reason=complete_or_final", run_id, branch_key)
+                continue
+            if not logged_in:
+                self.page = await self.login()
+                logged_in = True
+            logger.info(
+                "Sales branch planned run_id=%s branch=%s dates=%s suspect_retries=%s",
+                run_id, branch_key, [day.isoformat() for day in to_scrape],
+                [day.isoformat() for day in to_scrape if day in statuses or counts.get(day)],
+            )
+
             sem = asyncio.Semaphore(max_concurrency)
-            async def _run_sales_for_day(day: int):
+            async def _run_sales_for_day(sale_date: date, branch_key: str = branch_key):
                 # Each attempt owns a new report page; sales_import closes it on exit.
                 for attempt in range(1, 7):
                     try:
-                        result = await sales_import(day=day, month=month, year=year, branchkey=branch_dict['branchkey'], sem=sem)
-                        return day, result, None
+                        result = await sales_import(
+                            day=sale_date.day, month=sale_date.month, year=sale_date.year, branchkey=branch_key, sem=sem,
+                        )
+                        return sale_date, result, None
                     except Exception as exc:
                         if attempt == 6:
                             logger.exception(
                                 "Sales day skipped after retries run_id=%s branch=%s date=%s attempts=%d",
-                                run_id, branch_dict['branchkey'], date(year, month, day), attempt,
+                                run_id, branch_key, sale_date, attempt,
                                 extra={'failed_sales_day': True},
                             )
-                            return day, None, exc
+                            return sale_date, None, exc
                         logger.warning(
                             "Sales day retry scheduled run_id=%s branch=%s date=%s attempt=%d max_attempts=6 error_type=%s",
-                            run_id, branch_dict['branchkey'], date(year, month, day), attempt, type(exc).__name__,
+                            run_id, branch_key, sale_date, attempt, type(exc).__name__,
                             exc_info=True,
                         )
                         await asyncio.sleep(2)
-        
-            tasks = [_run_sales_for_day(day) for day in missing_days]
-            results = await asyncio.gather(*tasks, return_exceptions=False)
+
+            results = await asyncio.gather(*(_run_sales_for_day(day) for day in to_scrape), return_exceptions=False)
+            scraped = [day for day, _, error in results if error is None]
+            if scraped:
+                counts = await asyncio.to_thread(status_repo.bill_counts, branch_key, history_start, dates[-1])
+                now = datetime.now(ZoneInfo("Asia/Bangkok")).replace(tzinfo=None)
+                rows = [next_status(branch_key, day, counts, statuses.get(day), today, now, rules) for day in scraped]
+                await asyncio.to_thread(status_repo.save, rows)
+                for row in rows:
+                    if row['status'] not in (SUSPECT_STATUS, FINAL_STATUS):
+                        continue
+                    logger.warning(
+                        "Sales day %s run_id=%s branch=%s date=%s bills=%d expected=%s attempts=%d",
+                        "final low" if row['status'] == FINAL_STATUS
+                        else "suspect, bill count still changing past retry window" if row['overdue'] else "suspect",
+                        run_id, branch_key, row['sale_date'], row['bill_count'], row['expected_count'], row['attempts'],
+                    )
+                    if row['status'] == FINAL_STATUS:
+                        finalized.append(row)
             logger.info(
                 "Sales branch finished run_id=%s branch=%s successful_days=%d failed_days=%d",
-                run_id, branch_dict['branchkey'],
-                sum(error is None for _, _, error in results),
-                sum(error is not None for _, _, error in results),
+                run_id, branch_key, len(scraped), len(results) - len(scraped),
             )
-            failed_days += sum(error is not None for _, _, error in results)
+            failed_days += len(results) - len(scraped)
+        if finalized:
+            names = {str(b['branchkey']): b.get('short_pos_branch') or b.get('branch') or str(b['branchkey'])
+                     for b in branches}
+            subject, body = final_low_email(finalized, names, rules)
+            try:
+                await asyncio.to_thread(
+                    EmailSender(recipients_from_env("SYSTEM_ERROR_REPORT_TO")).send_email, subject, body,
+                )
+            except Exception:
+                logger.exception("Sales final-low email delivery failed run_id=%s days=%d", run_id, len(finalized))
         if failed_days:
             logger.warning(
                 "Sales import completed with skipped days run_id=%s failed_days=%d elapsed_seconds=%.3f",
@@ -570,7 +617,7 @@ class POSScraper(BaseScraper):
             )
         else:
             logger.info("Sales import completed run_id=%s failed_days=0 elapsed_seconds=%.3f", run_id, perf_counter() - run_started)
-            
+
     async def import_product_info(self) -> dict:
         current_dt = datetime.now(ZoneInfo("Asia/Bangkok")).date()
         product_info_url = (
