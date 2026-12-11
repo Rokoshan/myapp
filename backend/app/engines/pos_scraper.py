@@ -33,6 +33,36 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# material_code -> material_unit that replaces the POS unit before document_transactions are saved.
+# Use for products whose unit is wrong at the source and cannot be fixed there: '<material_code>': '<unit>'.
+DOCUMENT_UNIT_OVERRIDES: dict[str, str] = {
+    'BVTE01008': 'ถุง'
+}
+
+def apply_document_unit_overrides(documents: list[dict], overrides: dict[str, str] | None = None) -> dict[str, int]:
+    """Replace material_unit (in place) of dataTable rows whose material_code is a key of overrides.
+
+    Rows follow TransactionRepository.DOCUMENT_LINE_FIELDS_V2. Returns code -> number of rows changed.
+    """
+    overrides = DOCUMENT_UNIT_OVERRIDES if overrides is None else overrides
+    fields = TransactionRepository.DOCUMENT_LINE_FIELDS_V2
+    code_i, unit_i = fields.index('material_code'), fields.index('material_unit')
+    mapping = {str(code).strip(): unit for code, unit in overrides.items()}
+    changed: dict[str, int] = {}
+    if not mapping:
+        return changed
+    for document in documents:
+        for row in (document.get('data') or {}).get('dataTable') or []:
+            if not isinstance(row, list) or len(row) <= max(code_i, unit_i):
+                continue
+            code = str(row[code_i] or '').strip()
+            unit = mapping.get(code)
+            if unit is not None and row[unit_i] != unit:
+                row[unit_i] = unit
+                changed[code] = changed.get(code, 0) + 1
+    return changed
+
+
 def format_duration(delta) -> str:
     total_seconds = int(delta.total_seconds())
     hours, remainder = divmod(total_seconds, 3600)
@@ -993,6 +1023,7 @@ class POSScraper(BaseScraper):
         aborts the run; the database is unchanged. Detail pages are fetched over HTTP with the login
         cookies (max_concurrency at once) and parsed in a single offline page.
         """
+        
         run_id = uuid4().hex[:12]
         run_started = perf_counter()
         transactions_url = 'http://203.150.199.46/promisesystem7/Reports/report_docbytypegroup.aspx?ID=178&Order=10&GroupID=17'
@@ -1424,6 +1455,12 @@ class POSScraper(BaseScraper):
             "Document transactions V2 scraped run_id=%s documents=%d rows=%d elapsed_seconds=%.3f",
             run_id, len(documents), sum(len(d['data'].get('dataTable') or []) for d in documents), scrape_seconds,
         )
+        unit_overrides = apply_document_unit_overrides(documents)
+        if unit_overrides:
+            logger.info(
+                "Document transactions V2 units overridden run_id=%s rows=%d codes=%s",
+                run_id, sum(unit_overrides.values()), unit_overrides,
+            )
 
         await asyncio.to_thread(
             self.tran_repo.run_document_transactions_import_v2,
