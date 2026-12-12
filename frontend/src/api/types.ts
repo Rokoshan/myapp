@@ -82,12 +82,14 @@ export interface FormulaIngredient {
   factorToBase: Decimal
   yieldFactor?: Decimal | null
   note: string | null
+  usageText?: string | null
 }
 
 export interface Formula {
   ingredients: FormulaIngredient[]
   instructions: string[]
   note: string | null
+  teachingEdits?: { by: string; at: string }[]
 }
 
 export interface RecipeImage {
@@ -110,6 +112,7 @@ export interface DraftIngredientInput {
   unit_code: string
   yield_factor?: Decimal | null
   note?: string | null
+  usage_text?: string | null
 }
 
 export interface DraftInput {

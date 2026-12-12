@@ -85,7 +85,7 @@ class SetMenuRepository(RecipeRepository):
         """Every line of bills in [start, end) that contain set components, in bill line order."""
         branch = " AND b.branch_key = %s" if branch_key else ""
         return self._all(
-            "SELECT p.bill_id, p.product_no, p.product_code, p.product_name, p.quantity, p.total_price "
+            "SELECT b.branch_key, p.bill_id, p.product_no, p.product_code, p.product_name, p.quantity, p.total_price "
             "FROM sales_bill_product p JOIN sales_bill b ON b.bill_id = p.bill_id "
             f"WHERE b.bill_date >= %s AND b.bill_date < %s{branch} AND EXISTS (SELECT 1 FROM sales_bill_product c "
             f"WHERE c.bill_id = p.bill_id AND {COMPONENT_NAME_SQL.format(column='c.product_name')}) "

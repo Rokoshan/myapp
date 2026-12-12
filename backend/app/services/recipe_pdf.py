@@ -89,13 +89,16 @@ def _yield(line: dict):
 
 
 def build_recipe_html(data: dict) -> str:
-    """data: recipe, version, cost, branch_name, image (bytes, content_type) | None, generated_at, generated_by."""
+    """data: recipe, version, cost, branch_name, image (bytes, content_type) | None, generated_at, generated_by,
+    display_names ({material code: PDF name}, optional)."""
     recipe, version, cost = data["recipe"], data["version"], data["cost"]
     formula = version["formula_json"] or {}
     ingredients = formula.get("ingredients") or []
     cost_lines = {line["line_no"]: line for line in cost["lines"]}
     unit = version["output_unit_code"]
     with_yield = any(_yield(line) is not None for line in ingredients)
+    with_usage = any((line.get("usageText") or "").strip() for line in ingredients)
+    display_names = data.get("display_names") or {}
 
     meta = [recipe["recipe_code"], f"V{version['version_no']}", STATUS.get(version["status"], version["status"]),
             f"สูตร{TYPE.get(recipe['recipe_type'], recipe['recipe_type'])}"]
@@ -134,6 +137,8 @@ def build_recipe_html(data: dict) -> str:
     parts.append("</div>")
 
     headers = ["#", "รหัส", "วัตถุดิบ", ("ปริมาณ", "num"), "หน่วย"]
+    if with_usage:
+        headers.append("หน่วยใช้")
     if with_yield:
         headers += [("Yield", "num"), ("ใช้จริง (หน่วยฐาน)", "num")]
     headers += [("ต้นทุน (บาท)", "num"), "หมายเหตุ"]
@@ -144,8 +149,11 @@ def build_recipe_html(data: dict) -> str:
     parts.append("</tr></thead><tbody>")
     for index, line in enumerate(ingredients, 1):
         costed = cost_lines.get(line["lineNo"], {})
-        cells = [(index, "num"), (line["materialCode"], ""), (line["materialName"], ""),
+        name = display_names.get(line["materialCode"]) or line["materialName"]
+        cells = [(index, "num"), (line["materialCode"], ""), (name, ""),
                  (qty(line["quantity"]), "num"), (line["unitCode"], "")]
+        if with_usage:
+            cells.append((line.get("usageText") or "", ""))
         if with_yield:
             factor = _yield(line)
             cells += [(qty(factor) if factor is not None else "-", "num"),

@@ -9,6 +9,7 @@ import { FoodCostPage } from './features/foodCost/FoodCostPage'
 import { IngredientAdminPage } from './features/ingredients/IngredientAdminPage'
 import { MaterialCostPage } from './features/materialCost/MaterialCostPage'
 import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
+import { DisplayNamesPage } from './features/recipes/DisplayNamesPage'
 import { RecipeImportPage } from './features/recipes/RecipeImportPage'
 import { RecipeListPage } from './features/recipes/RecipeListPage'
 import { NewVersionPage, VersionPage } from './features/recipes/VersionEditorPage'
@@ -42,6 +43,7 @@ const router = createBrowserRouter([
             { path: 'recipes', element: <RecipeListPage /> },
             { path: 'recipes/:recipeId', element: <RecipeDetailPage /> },
             { path: 'recipe-versions/:versionId', element: <VersionPage /> },
+            { path: 'recipe-display-names', element: <DisplayNamesPage /> },
           ] },
           { element: <RequirePermission permission="recipes.edit" />, children: [
             { path: 'recipe-imports', element: <RecipeImportPage /> },

@@ -49,6 +49,7 @@ interface MenuItem extends Partial<RecipeCost> {
   has_components?: boolean
   extra_price?: string | null
   effective_price?: string | null
+  components_sold?: { product_code: string; product_name: string | null; quantity: string }[]
 }
 interface AverageCost {
   average_food_cost_percent: string | null
@@ -76,12 +77,29 @@ interface BranchResponse extends AverageCost {
   branch_materials: MenuItem[]
 }
 type UnrecipedView = 'products' | 'materials'
+type GroupSummary = Omit<Group, 'departments'> & { departments: Omit<Department, 'items'>[] }
+interface BranchCompare extends AverageCost {
+  branch_key: string
+  short_name: string
+  branch_name: string
+  groups: GroupSummary[]
+}
+interface CompareResponse { year: number; month: number; cost_date: string; total: AverageCost; branches: BranchCompare[] }
+interface Totals { sold_amount: number; sold_cost: number }
+
+const num = (value: string | null | undefined) => Number(value ?? 0)
+const byNumber = (key: keyof MenuItem) => (a: MenuItem, b: MenuItem) => num(a[key] as string) - num(b[key] as string)
+const share = (value: string | null | undefined, total: number) =>
+  value == null || !total ? '-' : `${((num(value) / total) * 100).toFixed(1)}%`
+
+function monthQuery(month: dayjs.Dayjs | null) {
+  return month ? { year: month.year(), month: month.month() + 1 } : {}
+}
 
 function useBranchCost(month: dayjs.Dayjs | null, shop?: string) {
   return useQuery({
     queryKey: ['food-cost', 'branch', month?.format('YYYY-MM'), shop],
-    queryFn: () => api.get<BranchResponse>('/api/v1/food-cost/branch',
-      { ...(month ? { year: month.year(), month: month.month() + 1 } : {}), shop }),
+    queryFn: () => api.get<BranchResponse>('/api/v1/food-cost/branch', { ...monthQuery(month), shop }),
     placeholderData: keepPreviousData,
   })
 }
@@ -159,16 +177,18 @@ function CentralKitchenCost() {
   )
 }
 
-const menuColumns: ColumnsType<MenuItem> = [
-  { title: 'รหัสสินค้า / สูตร', dataIndex: 'product_code', width: 130, render: (_, row) => <RecipeCodeLink row={row} /> },
+const menuColumns = (totals: Totals): ColumnsType<MenuItem> => [
+  { title: 'รหัสสินค้า / สูตร', dataIndex: 'product_code', width: 130, render: (_, row) => <RecipeCodeLink row={row} />,
+    sorter: (a, b) => a.product_code.localeCompare(b.product_code) },
   { title: 'ชื่อเมนู', dataIndex: 'product_name', render: (name: string | null, row) => (
     <Space size={4}>{row.is_set && <Tag color="purple">Set</Tag>}{name ?? row.recipe_name ?? '-'}
-      {row.branch_key && <Tag>สาขา {row.branch_key}</Tag>}</Space>) },
+      {row.branch_key && <Tag>สาขา {row.branch_key}</Tag>}</Space>),
+    sorter: (a, b) => (a.product_name ?? '').localeCompare(b.product_name ?? '', 'th') },
   { title: 'เวอร์ชัน', width: 150, render: (_, row) => !row.is_set ? versionText(row)
     : row.cost_source === 'actual'
       ? <Tooltip title={`ต้นทุนมาตรฐาน ${formatMoney(row.standard_cost)}`}><Tag color="blue">ต้นทุนจริงจากบิล</Tag></Tooltip>
       : row.cost_source === 'standard' ? <Tag>ต้นทุนมาตรฐาน</Tag> : '-' },
-  { title: 'ต้นทุน / หน่วย', align: 'right', width: 140, render: (_, row) => {
+  { title: 'ต้นทุน / หน่วย', align: 'right', width: 140, sorter: byNumber('unit_cost'), render: (_, row) => {
     if (row.unit_cost != null) return `${formatMoney(row.unit_cost)} / ${row.output_unit_code}`
     const missing = [...new Set([...(row.missing_components ?? []), ...(row.actual_missing_components ?? [])])]
     return row.is_set && missing.length
@@ -176,7 +196,7 @@ const menuColumns: ColumnsType<MenuItem> = [
         <Tag color="orange">ขาดต้นทุน {missing.length} รายการ</Tag></Tooltip>
       : <Tag color="orange">ยังไม่คิดต้นทุน</Tag>
   } },
-  { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: (price, row) =>
+  { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, sorter: byNumber('price_eat_in'), render: (price, row) =>
     row.is_set && Number(row.extra_price) ? (
       <Tooltip title={`ราคา Set ${formatMoney(price)} + ${row.cost_source === 'actual'
         ? 'ที่ลูกค้าจ่ายเพิ่มเฉลี่ยต่อ Set (รายการ ** ในบิล)' : 'ตัวเลือกที่มีราคาทุกครั้ง'} ${formatMoney(row.extra_price)}`}>
@@ -187,20 +207,55 @@ const menuColumns: ColumnsType<MenuItem> = [
           </Typography.Text>
         </Space>
       </Tooltip>) : formatMoney(price) },
-  { title: 'Food Cost %', dataIndex: 'food_cost_percent', align: 'center', width: 120, render: percentTag },
-  { title: 'ขายในเดือน (จำนวน)', dataIndex: 'sold_quantity', align: 'right', width: 140, render: formatQuantity },
-  { title: 'ยอดขาย', dataIndex: 'sold_amount', align: 'right', width: 130, render: formatMoney },
-  { title: 'ต้นทุนตามยอดขาย', dataIndex: 'sold_cost', align: 'right', width: 150, render: formatMoney },
+  { title: 'Food Cost %', dataIndex: 'food_cost_percent', align: 'center', width: 120, render: percentTag,
+    sorter: byNumber('food_cost_percent') },
+  { title: 'ขายในเดือน (จำนวน)', dataIndex: 'sold_quantity', align: 'right', width: 140, render: formatQuantity,
+    sorter: byNumber('sold_quantity') },
+  { title: 'ยอดขาย', dataIndex: 'sold_amount', align: 'right', width: 130, render: formatMoney,
+    sorter: byNumber('sold_amount') },
+  { title: <Tooltip title="สัดส่วนยอดขายของเมนูนี้ เทียบยอดขายรวมของหมวด">% ยอดขาย</Tooltip>, key: 'sales_share',
+    align: 'right', width: 100, sorter: byNumber('sold_amount'), render: (_, row) => share(row.sold_amount, totals.sold_amount) },
+  { title: 'ต้นทุนตามยอดขาย', dataIndex: 'sold_cost', align: 'right', width: 150, render: formatMoney,
+    sorter: byNumber('sold_cost') },
+  { title: <Tooltip title="สัดส่วนต้นทุนตามยอดขายของเมนูนี้ เทียบต้นทุนรวมของหมวด">% ต้นทุน</Tooltip>, key: 'cost_share',
+    align: 'right', width: 100, sorter: byNumber('sold_cost'), render: (_, row) => share(row.sold_cost, totals.sold_cost) },
 ]
 
-const unrecipedColumns: ColumnsType<MenuItem> = [
-  { title: 'รหัสสินค้า', dataIndex: 'product_code', width: 130 },
+const unrecipedColumns = (totals: Totals): ColumnsType<MenuItem> => [
+  { title: 'รหัสสินค้า', dataIndex: 'product_code', width: 130, sorter: (a, b) => a.product_code.localeCompare(b.product_code) },
   { title: 'ชื่อเมนู', dataIndex: 'product_name', render: (name: string | null, row) => (
-    <Space size={4}>{name ?? '-'}{row.has_components && <Link to="/set-menus"><Tag color="purple">Set ยังไม่กำหนด</Tag></Link>}</Space>) },
-  { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: formatMoney },
-  { title: 'จำนวนที่ขาย', dataIndex: 'sold_quantity', align: 'right', width: 130, render: formatQuantity },
-  { title: 'ยอดขาย', dataIndex: 'sold_amount', align: 'right', width: 140, render: formatMoney },
+    <Space size={4}>{name ?? '-'}{row.has_components && <Link to="/set-menus"><Tag color="purple">Set ยังไม่กำหนด</Tag></Link>}</Space>),
+    sorter: (a, b) => (a.product_name ?? '').localeCompare(b.product_name ?? '', 'th') },
+  { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: formatMoney,
+    sorter: byNumber('price_eat_in') },
+  { title: 'จำนวนที่ขาย', dataIndex: 'sold_quantity', align: 'right', width: 130, render: formatQuantity,
+    sorter: byNumber('sold_quantity') },
+  { title: 'ยอดขาย', dataIndex: 'sold_amount', align: 'right', width: 140, render: formatMoney, sorter: byNumber('sold_amount') },
+  { title: '% ยอดขาย', key: 'sales_share', align: 'right', width: 100, sorter: byNumber('sold_amount'),
+    render: (_, row) => share(row.sold_amount, totals.sold_amount) },
 ]
+
+const totalsOf = (items: MenuItem[]): Totals => ({
+  sold_amount: items.reduce((sum, item) => sum + num(item.sold_amount), 0),
+  sold_cost: items.reduce((sum, item) => sum + num(item.sold_cost), 0),
+})
+
+// Set menus expand into the ** components sold on the month's bills (e.g. which dishes "อิ่มคุ้ม 1" sold).
+const componentsExpandable = {
+  rowExpandable: (row: MenuItem) => !!row.components_sold?.length,
+  expandedRowRender: (row: MenuItem) => (
+    <Space orientation="vertical" size={4} style={{ paddingLeft: 24 }}>
+      <Typography.Text type="secondary">ส่วนประกอบที่ขายใน Set นี้ (จากรายการ ** ในบิล)</Typography.Text>
+      <Table size="small" rowKey="product_code" pagination={false} style={{ maxWidth: 560 }}
+        dataSource={row.components_sold}
+        columns={[
+          { title: 'รหัส', dataIndex: 'product_code', width: 120 },
+          { title: 'รายการ', dataIndex: 'product_name', render: (name: string | null) => name ?? '-' },
+          { title: 'จำนวน', dataIndex: 'quantity', align: 'right', width: 100, render: formatQuantity },
+        ]} />
+    </Space>
+  ),
+}
 
 function AverageLabel({ cost }: { cost: AverageCost }) {
   return (
@@ -212,7 +267,7 @@ function AverageLabel({ cost }: { cost: AverageCost }) {
 }
 
 function GroupCollapse({ groups, columns, showAverage = false }: {
-  groups: Group[]; columns: ColumnsType<MenuItem>; showAverage?: boolean
+  groups: Group[]; columns: (totals: Totals) => ColumnsType<MenuItem>; showAverage?: boolean
 }) {
   return (
     <Collapse items={groups.map((group) => ({
@@ -226,11 +281,80 @@ function GroupCollapse({ groups, columns, showAverage = false }: {
           extra: showAverage ? <AverageLabel cost={department} /> : undefined,
           children: (
             <Table<MenuItem> size="small" rowKey="product_code" dataSource={department.items}
-              columns={columns} pagination={false} scroll={{ x: 900 }} />
+              columns={columns(totalsOf(department.items))} expandable={componentsExpandable}
+              pagination={false} scroll={{ x: 1100 }} />
           ),
         }))} />
       ),
     }))} />
+  )
+}
+
+interface CompareRow extends AverageCost { key: string; name: string; item_count?: number; children?: CompareRow[] }
+
+const compareColumns: ColumnsType<CompareRow> = [
+  { title: 'หมวด', dataIndex: 'name' },
+  { title: 'เมนูที่ใช้คำนวณ', dataIndex: 'average_item_count', align: 'right', width: 130 },
+  { title: 'ยอดขาย (เมนูที่มีต้นทุน)', dataIndex: 'sold_amount', align: 'right', width: 180, render: formatMoney },
+  { title: 'ต้นทุนตามยอดขาย', dataIndex: 'sold_cost', align: 'right', width: 160, render: formatMoney },
+  { title: 'ต้นทุนเฉลี่ย', dataIndex: 'average_food_cost_percent', align: 'center', width: 120, render: percentTag },
+]
+
+function BranchCompareCollapse({ month }: { month: dayjs.Dayjs | null }) {
+  const [open, setOpen] = useState(false)
+  const query = useQuery({
+    queryKey: ['food-cost', 'branch-compare', month?.format('YYYY-MM')],
+    queryFn: () => api.get<CompareResponse>('/api/v1/food-cost/branch-compare', monthQuery(month)),
+    enabled: open,
+  })
+  const data = query.data
+
+  return (
+    <Collapse activeKey={open ? ['compare'] : []} onChange={(keys) => setOpen(keys.length > 0)} items={[{
+      key: 'compare',
+      label: <b>เปรียบเทียบต้นทุนทุกสาขา</b>,
+      extra: data ? <AverageLabel cost={data.total} /> : undefined,
+      children: query.isLoading ? <Skeleton active /> : (
+        <>
+          <ErrorAlert error={query.error} />
+          {data && (
+            <Table<BranchCompare> size="small" rowKey="branch_key" dataSource={data.branches} pagination={false}
+              scroll={{ x: 800 }}
+              expandable={{
+                rowExpandable: (row) => row.groups.length > 0,
+                expandedRowRender: (row) => (
+                  <Table<CompareRow> size="small" pagination={false} columns={compareColumns}
+                    dataSource={row.groups.map((group) => ({
+                      ...group, key: group.group_name, name: group.group_name,
+                      children: group.departments.map((department) => ({
+                        ...department, key: `${group.group_name}/${department.department_name}`, name: department.department_name,
+                      })),
+                    }))} />
+                ),
+              }}
+              columns={[
+                { title: 'สาขา', dataIndex: 'branch_name', sorter: (a, b) => a.branch_name.localeCompare(b.branch_name, 'th'),
+                  render: (name: string, row) => <Space size={4}>{name}<Tag>{row.short_name}</Tag></Space> },
+                { title: 'ยอดขาย (เมนูที่มีต้นทุน)', dataIndex: 'sold_amount', align: 'right', width: 180, render: formatMoney,
+                  sorter: (a, b) => num(a.sold_amount) - num(b.sold_amount) },
+                { title: 'ต้นทุนตามยอดขาย', dataIndex: 'sold_cost', align: 'right', width: 160, render: formatMoney,
+                  sorter: (a, b) => num(a.sold_cost) - num(b.sold_cost) },
+                { title: 'ต้นทุนเฉลี่ย', dataIndex: 'average_food_cost_percent', align: 'center', width: 120, render: percentTag,
+                  sorter: (a, b) => num(a.average_food_cost_percent) - num(b.average_food_cost_percent) },
+              ]}
+              summary={() => (
+                <Table.Summary.Row>
+                  <Table.Summary.Cell index={0} />
+                  <Table.Summary.Cell index={1}><b>รวมทุกสาขา</b></Table.Summary.Cell>
+                  <Table.Summary.Cell index={2} align="right"><b>{formatMoney(data.total.sold_amount)}</b></Table.Summary.Cell>
+                  <Table.Summary.Cell index={3} align="right"><b>{formatMoney(data.total.sold_cost)}</b></Table.Summary.Cell>
+                  <Table.Summary.Cell index={4} align="center">{percentTag(data.total.average_food_cost_percent)}</Table.Summary.Cell>
+                </Table.Summary.Row>
+              )} />
+          )}
+        </>
+      ),
+    }]} />
   )
 }
 
@@ -285,6 +409,7 @@ function BranchCost() {
         </Space>}>
         {menuView === 'products' ? (
           <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+            <BranchCompareCollapse month={month} />
             <Radio.Group optionType="button" value={shop ?? 'ALL'}
               onChange={(e) => setShop(e.target.value === 'ALL' ? undefined : e.target.value)}
               options={[{ value: 'ALL', label: 'ทั้งหมด' }, ...(data?.shops ?? []).map((s) => ({
@@ -331,7 +456,8 @@ function BranchCost() {
               รหัสขึ้นต้นด้วย BH ที่ไม่อยู่ในรายการสินค้า = วัตถุดิบที่ผลิตจากครัวกลาง
             </Typography.Paragraph>
             <Table<MenuItem> size="small" rowKey="product_code" dataSource={data?.branch_materials ?? []}
-              columns={unrecipedColumns.filter((column) => !('dataIndex' in column) || column.dataIndex !== 'price_eat_in')}
+              columns={unrecipedColumns(totalsOf(data?.branch_materials ?? []))
+                .filter((column) => !('dataIndex' in column) || column.dataIndex !== 'price_eat_in')}
               pagination={{ pageSize: 50, hideOnSinglePage: true }} scroll={{ x: 700 }}
               locale={{ emptyText: <Empty description="ไม่มีวัตถุดิบสาขาที่ยังไม่มีสูตร" /> }} />
           </>

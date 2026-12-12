@@ -118,6 +118,55 @@ export function useCopyVersion() {
   })
 }
 
+export interface TeachingInput {
+  lines: { line_no: number; usage_text: string | null; note: string | null }[]
+  instructions: string[]
+  note: string | null
+  lock_version: number
+}
+
+// Usage texts, line notes, instructions and note of a published version; costs are not affected.
+export function useUpdateTeaching(versionId: number) {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (input: TeachingInput) =>
+      api.patch<RecipeVersion>(`/api/v1/recipe-versions/${versionId}/teaching`, input),
+    onSuccess: invalidate,
+  })
+}
+
+export interface DisplayName {
+  material_code: string
+  display_name: string
+  material_name: string | null
+  updated_by: string | null
+  updated_at: string
+}
+
+export function useDisplayNames() {
+  return useQuery({
+    queryKey: ['recipe-display-names'],
+    queryFn: () => api.get<DisplayName[]>('/api/v1/recipe-display-names'),
+  })
+}
+
+export function useSaveDisplayNames() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (input: { display_name: string; material_codes: string[] }) =>
+      api.post<{ saved: number }>('/api/v1/recipe-display-names', input),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['recipe-display-names'] }),
+  })
+}
+
+export function useDeleteDisplayName() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (code: string) => api.delete(`/api/v1/recipe-display-names/${encodeURIComponent(code)}`),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['recipe-display-names'] }),
+  })
+}
+
 export function usePublishVersion() {
   const invalidate = useInvalidateRecipes()
   return useMutation({

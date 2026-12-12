@@ -13,7 +13,10 @@ GET /api/v1/food-cost/branch?year=&month=&shop=: menus of the month's product sn
     Set components (bill lines whose name ends with **) are not counted as menu sales; active set menus
     (see app/set_menu_api.py) appear as menus costed from the components on the month's bills (actual) or,
     if that is unavailable, from their definition (standard). A set's food cost % uses its average selling
-    price (effective_price = eat-in price + what customers paid for ** components per set sold).
+    price (effective_price = eat-in price + what customers paid for ** components per set sold); sets and
+    unconfigured set-like menus list components_sold (quantity of each ** component on the month's bills).
+GET /api/v1/food-cost/branch-compare?year=&month=: every selling branch side by side (full name, short name,
+    sold cost, sales and average food cost % overall and per group/department) plus the all-branch total.
 Decimals are exact JSON strings.
 """
 
@@ -176,36 +179,35 @@ def _group_items(items: list[dict]) -> list[dict]:
     return sorted(result, key=lambda g: (g["group_name"] == NOT_IN_CATALOG, g["group_name"]))
 
 
-@router.get("/branch")
-def branch(
-    request: Request,
-    response: Response,
-    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
-    month: Annotated[int | None, Query(ge=1, le=12)] = None,
-    shop: Annotated[str | None, Query(description="shopinfo.branchkey; sales of that branch only")] = None,
-):
-    """Menus of the month (default latest snapshot month); an older snapshot is used if the month has none."""
-    _authorize(request, SCOPE_BRANCH)
-    if (year is None) != (month is None):
-        raise HTTPException(422, "ต้องระบุ year และ month พร้อมกัน")
-    shop = (shop or "").strip() or None
-    today = thai_today()
-    with open_connection() as connection:
-        repo = FoodCostRepository(connection)
-        shops = repo.sales_shops()
-        if shop and shop not in {s["branch_key"] for s in shops}:
-            raise HTTPException(404, f"ไม่พบสาขา {shop}")
-        months = repo.snapshot_months()
-        if year is None:
-            latest = months[0] if months else {"year": today.year, "month": today.month}
-            year, month = latest["year"], latest["month"]
-        snapshot = next((m for m in months if (m["year"], m["month"]) <= (year, month)), None)
-        products = repo.snapshot_products(snapshot["year"], snapshot["month"]) if snapshot else []
-        recipes = repo.recipe_costs("BRANCH", today)
-        sales = {row["product_code"]: row for row in repo.monthly_sales(*_month_range(year, month), shop)}
-        set_menus = repo.list_sets(active_only=True)
-        linked_sets = link_components(repo.set_component_rows(*_month_range(year, month), shop))
+def _material(item: dict) -> bool:
+    # Codes outside the product catalog starting with BH are central kitchen materials sold to branches.
+    return item["group_name"] == NOT_IN_CATALOG and item["product_code"].upper().startswith(MATERIAL_PREFIX)
 
+
+def _sold_cost(unit_cost: Decimal | None, sold_quantity) -> Decimal | None:
+    return quantize(unit_cost * to_decimal(sold_quantity)) if unit_cost is not None and sold_quantity else None
+
+
+def _summary(with_recipe: list[dict]) -> dict:
+    """Averages of a branch's menus: overall, per group and per department (no item rows)."""
+    groups = [{**{key: value for key, value in group.items() if key != "departments"},
+               "departments": [{key: value for key, value in department.items() if key != "items"}
+                               for department in group["departments"]]}
+              for group in _group_items(with_recipe)]
+    return {**average_food_cost(with_recipe), "groups": groups}
+
+
+def _sold_components(linked: dict | None) -> list[dict]:
+    """What a set sold, e.g. ???????? 1 -> ?????????? 120: quantity of each ** component on the month's bills."""
+    if not linked:
+        return []
+    return sorted(({"product_code": c["product_code"], "product_name": c["product_name"], "quantity": c["quantity"]}
+                   for c in linked["components"].values()), key=lambda c: (-c["quantity"], c["product_code"]))
+
+
+def _branch_menus(products: list[dict], recipes: list[dict], sales: dict, set_menus: list[dict],
+                  linked_sets: dict, shop: str | None) -> dict:
+    """Menus with recipes (incl. set menus), BH material recipe rows and products sold without a recipe."""
     catalog = {str(p["product_code"]).strip(): p for p in products}
 
     def placement(code: str, fallback_name: str | None) -> dict:
@@ -222,13 +224,6 @@ def branch(
         row = sales.get(code)
         return {"sold_quantity": row["quantity"] if row else None, "sold_amount": row["amount"] if row else None}
 
-    def is_material(item: dict) -> bool:
-        # Codes outside the product catalog starting with BH are central kitchen materials sold to branches.
-        return item["group_name"] == NOT_IN_CATALOG and item["product_code"].upper().startswith(MATERIAL_PREFIX)
-
-    def sold_cost(unit_cost: Decimal | None, sold_quantity) -> Decimal | None:
-        return quantize(unit_cost * to_decimal(sold_quantity)) if unit_cost is not None and sold_quantity else None
-
     set_codes = {s["set_code"] for s in set_menus}
     with_recipe, material_rows = [], []
     recipe_codes = set(set_codes)
@@ -238,13 +233,13 @@ def branch(
             continue
         recipe_codes.add(code)
         item = placement(code, row["recipe_name"])
-        if is_material(item):
+        if _material(item):
             material_rows.append(row)
             continue
         unit_cost = None if row["unit_cost"] is None else to_decimal(row["unit_cost"])
         sold_row = sold(code)
         with_recipe.append({**item, **_recipe_row(row), **sold_row,
-                            "sold_cost": sold_cost(unit_cost, sold_row["sold_quantity"]),
+                            "sold_cost": _sold_cost(unit_cost, sold_row["sold_quantity"]),
                             "food_cost_percent": food_cost_percent(unit_cost, item["price_eat_in"])})
     costs = recipe_cost_map(recipes, shop)
     for set_menu in set_menus:
@@ -268,19 +263,64 @@ def branch(
             "set_name": set_menu["set_name"], "unit_cost": unit_cost, "output_unit_code": "SET",
             "cost_source": None if unit_cost is None else "actual" if is_actual else "standard",
             "extra_price": extra_price, "effective_price": effective_price,
-            "sold_cost": sold_cost(unit_cost, sold_row["sold_quantity"]),
+            "components_sold": _sold_components(linked),
+            "sold_cost": _sold_cost(unit_cost, sold_row["sold_quantity"]),
             "food_cost_percent": food_cost_percent(unit_cost, effective_price)})
     without_recipe, branch_materials = [], []
     for code, row in sales.items():
         if not code or code in recipe_codes:
             continue
-        item = {**placement(code, row["product_name"]), **sold(code), "has_components": code in linked_sets}
-        (branch_materials if is_material(item) else without_recipe).append(item)
+        item = {**placement(code, row["product_name"]), **sold(code), "has_components": code in linked_sets,
+                "components_sold": _sold_components(linked_sets.get(code))}
+        (branch_materials if _material(item) else without_recipe).append(item)
     branch_materials.sort(key=lambda i: i["product_code"])
+    return {"with_recipe": with_recipe, "material_rows": material_rows, "without_recipe": without_recipe,
+            "branch_materials": branch_materials}
+
+
+def _resolve_month(repo: FoodCostRepository, year: int | None, month: int | None) -> tuple[int, int, list, dict | None]:
+    """(year, month) defaulting to the latest snapshot month, all snapshot months, and the snapshot to use."""
+    if (year is None) != (month is None):
+        raise HTTPException(422, "???????? year ??? month ????????")
+    months = repo.snapshot_months()
+    if year is None:
+        today = thai_today()
+        latest = months[0] if months else {"year": today.year, "month": today.month}
+        year, month = latest["year"], latest["month"]
+    snapshot = next((m for m in months if (m["year"], m["month"]) <= (year, month)), None)
+    return year, month, months, snapshot
+
+
+@router.get("/branch")
+def branch(
+    request: Request,
+    response: Response,
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+    month: Annotated[int | None, Query(ge=1, le=12)] = None,
+    shop: Annotated[str | None, Query(description="shopinfo.branchkey; sales of that branch only")] = None,
+):
+    """Menus of the month (default latest snapshot month); an older snapshot is used if the month has none."""
+    _authorize(request, SCOPE_BRANCH)
+    shop = (shop or "").strip() or None
+    today = thai_today()
+    with open_connection() as connection:
+        repo = FoodCostRepository(connection)
+        shops = repo.sales_shops()
+        if shop and shop not in {s["branch_key"] for s in shops}:
+            raise HTTPException(404, f"????????? {shop}")
+        year, month, months, snapshot = _resolve_month(repo, year, month)
+        products = repo.snapshot_products(snapshot["year"], snapshot["month"]) if snapshot else []
+        recipes = repo.recipe_costs("BRANCH", today)
+        sales = {row["product_code"]: row for row in repo.monthly_sales(*_month_range(year, month), shop)}
+        set_menus = repo.list_sets(active_only=True)
+        linked_sets = link_components(repo.set_component_rows(*_month_range(year, month), shop))
+
+    menus = _branch_menus(products, recipes, sales, set_menus, linked_sets, shop)
+    with_recipe = menus["with_recipe"]
     material_recipes = []
-    if material_rows:
+    if menus["material_rows"]:
         with open_connection() as connection:
-            material_recipes = _with_document_units(FoodCostRepository(connection), material_rows)
+            material_recipes = _with_document_units(FoodCostRepository(connection), menus["material_rows"])
 
     response.headers["Cache-Control"] = "no-store"
     return _json({
@@ -289,6 +329,55 @@ def branch(
         "groups": _group_items(with_recipe), "recipe_count": len(with_recipe),
         **average_food_cost(with_recipe),
         "material_recipes": material_recipes,
-        "without_recipe": _group_items(without_recipe), "without_recipe_count": len(without_recipe),
-        "branch_materials": branch_materials,
+        "without_recipe": _group_items(menus["without_recipe"]), "without_recipe_count": len(menus["without_recipe"]),
+        "branch_materials": menus["branch_materials"],
     })
+
+
+@router.get("/branch-compare")
+def branch_compare(
+    request: Request,
+    response: Response,
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+    month: Annotated[int | None, Query(ge=1, le=12)] = None,
+):
+    """Food cost of every selling branch side by side: overall and per group/department average food cost %,
+    cost of the quantity sold and sales of menus with a cost ("total" = all branches together)."""
+    _authorize(request, SCOPE_BRANCH)
+    today = thai_today()
+    with open_connection() as connection:
+        repo = FoodCostRepository(connection)
+        shops = repo.sales_shops()
+        year, month, _, snapshot = _resolve_month(repo, year, month)
+        products = repo.snapshot_products(snapshot["year"], snapshot["month"]) if snapshot else []
+        recipes = repo.recipe_costs("BRANCH", today)
+        start, end = _month_range(year, month)
+        sales_rows = repo.monthly_sales_by_branch(start, end)
+        set_menus = repo.list_sets(active_only=True)
+        component_rows = repo.set_component_rows(start, end)
+
+    sales_by_shop: dict = defaultdict(dict)
+    total_sales: dict = {}
+    for row in sales_rows:
+        sales_by_shop[row["branch_key"]][row["product_code"]] = row
+        total = total_sales.setdefault(row["product_code"], {
+            "product_code": row["product_code"], "product_name": row["product_name"],
+            "quantity": Decimal(0), "amount": Decimal(0)})
+        total["quantity"] += to_decimal(row["quantity"] or 0)
+        total["amount"] += to_decimal(row["amount"] or 0)
+    components_by_shop: dict = defaultdict(list)
+    for row in component_rows:
+        components_by_shop[row["branch_key"]].append(row)
+
+    def summarize(sales: dict, rows: list[dict], shop: str | None) -> dict:
+        menus = _branch_menus(products, recipes, sales, set_menus, link_components(rows), shop)
+        return _summary(menus["with_recipe"])
+
+    branches = [{"branch_key": s["branch_key"], "short_name": s["short_name"],
+                 "branch_name": s["branch_thai"] or s["branch"] or s["short_name"],
+                 **summarize(sales_by_shop.get(s["branch_key"], {}), components_by_shop.get(s["branch_key"], []),
+                             s["branch_key"])}
+                for s in shops]
+    response.headers["Cache-Control"] = "no-store"
+    return _json({"year": year, "month": month, "cost_date": today, "snapshot": snapshot,
+                  "total": summarize(total_sales, component_rows, None), "branches": branches})

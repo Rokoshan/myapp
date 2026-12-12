@@ -71,6 +71,15 @@ class FoodCostRepository(SetMenuRepository):
             f"AND NOT {COMPONENT_NAME_SQL.format(column='p.product_name')} GROUP BY p.product_code",
             (start, end, branch_key) if branch_key else (start, end))
 
+    def monthly_sales_by_branch(self, start: date, end: date) -> list[dict]:
+        """monthly_sales of every branch in one query: one row per (branch_key, product_code)."""
+        return self._all(
+            "SELECT b.branch_key, p.product_code, MAX(p.product_name) AS product_name, SUM(p.quantity) AS quantity, "
+            "SUM(p.total_price) AS amount FROM sales_bill_product p JOIN sales_bill b ON b.bill_id = p.bill_id "
+            "WHERE b.bill_date >= %s AND b.bill_date < %s "
+            f"AND NOT {COMPONENT_NAME_SQL.format(column='p.product_name')} GROUP BY b.branch_key, p.product_code",
+            (start, end))
+
     def sales_shops(self) -> list[dict]:
         """Selling branches from shopinfo (central kitchen excluded); short_name = short_pos_branch."""
         return self._all(

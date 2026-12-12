@@ -118,7 +118,7 @@ def build_formula(draft: dict, recipe: dict, ingredient_repository) -> dict:
             "lineNo": number, "materialCode": code, "materialName": ingredient.get("name") or code,
             "quantity": plain(line["quantity"]), "unitCode": unit[0], "baseUnit": ingredient["baseUnit"],
             "factorToBase": plain(unit[2]), "yieldFactor": plain(line.get("yield_factor")),
-            "note": line.get("note"),
+            "note": line.get("note"), "usageText": line.get("usage_text"),
         })
     if errors:
         raise RecipeError(422, errors)
@@ -133,7 +133,7 @@ def _draft_from_version(version: dict) -> dict:
         "note": formula.get("note"), "change_note": version.get("change_note"),
         "ingredients": [{"material_code": line["materialCode"], "quantity": line["quantity"],
                          "unit_code": line["unitCode"], "yield_factor": line.get("yieldFactor"),
-                         "note": line.get("note")}
+                         "note": line.get("note"), "usage_text": line.get("usageText")}
                         for line in formula.get("ingredients") or []],
     }
 
@@ -371,8 +371,10 @@ class RecipeService:
         found = self.images.read(version_id) if self.images is not None else None
         branch_name = next((row["branch_name"] for row in self.repo.list_branches()
                             if row["branch_key"] == branch), None) if branch else None
+        codes = [line["materialCode"] for line in (version["formula_json"] or {}).get("ingredients") or []]
         return {"recipe": recipe, "version": version, "cost": self._calculate(recipe, version, cost_date, branch),
                 "branch_name": branch_name, "image": (found[0], found[1]["content_type"]) if found else None,
+                "display_names": self.repo.display_names(codes) if codes else {},
                 "generated_at": datetime.now(THAI_TZ), "generated_by": self.actor}
 
     def _locked_draft(self, version_id: int, lock_version: int) -> tuple[dict, dict]:
@@ -413,6 +415,35 @@ class RecipeService:
         with self.repo.transaction():
             self._locked_draft(version_id, lock_version)
             self.repo.update_draft(version_id, draft, formula)
+        return self.get_version(version_id)
+
+    def update_teaching(self, version_id: int, data: dict, lock_version: int) -> dict:
+        """Edit usage texts, line notes, instructions and the recipe note of a PUBLISHED version in place.
+
+        These fields are display-only (PDF/training); quantities, units, yields and stored costings are untouched.
+        data: {"lines": [{"line_no", "usage_text", "note"}], "instructions": [str], "note": str | None}.
+        """
+        with self.repo.transaction():
+            version = self._version(version_id, for_update=True)
+            if version["status"] != "PUBLISHED":
+                raise RecipeError(409, f"V{version['version_no']} สถานะ {version['status']} "
+                                       "แก้ไขหน่วยใช้/หมายเหตุแบบนี้ไม่ได้ (ร่างให้แก้ในฟอร์มปกติ)")
+            if version["lock_version"] != lock_version:
+                raise RecipeError(409, "เวอร์ชันนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่")
+            formula = dict(version["formula_json"] or {})
+            ingredients = [dict(line) for line in formula.get("ingredients") or []]
+            by_line = {line["lineNo"]: line for line in ingredients}
+            unknown = [str(item["line_no"]) for item in data["lines"] if item["line_no"] not in by_line]
+            if unknown:
+                raise RecipeError(422, f"ไม่พบบรรทัด {', '.join(unknown)} ในเวอร์ชันนี้")
+            for item in data["lines"]:
+                by_line[item["line_no"]].update(usageText=item.get("usage_text"), note=item.get("note"))
+            edits = list(formula.get("teachingEdits") or [])[-19:]
+            edits.append({"by": self.actor, "at": datetime.now(THAI_TZ).isoformat(timespec="seconds")})
+            formula.update(ingredients=ingredients, instructions=data["instructions"], note=data.get("note"),
+                           teachingEdits=edits)
+            self.repo.update_teaching(version_id, formula)
+        logger.info("Recipe teaching fields updated version=%s by=%s", version_id, self.actor)
         return self.get_version(version_id)
 
     def copy_version(self, version_id: int) -> dict:

@@ -4,6 +4,7 @@ import {
   CalculatorOutlined,
   CopyOutlined,
   DeleteOutlined,
+  EditOutlined,
   FilePdfOutlined,
   PlusOutlined,
   SaveOutlined,
@@ -43,10 +44,10 @@ import { formatQuantity, recipeTypeLabel, statusLabel } from '../../lib/format'
 import { BranchSelect } from '../branches/BranchSelect'
 import { useIngredientsByCodes } from '../ingredients/api'
 import { IngredientSelect } from '../ingredients/IngredientSelect'
-import { recipeKeys, useCopyVersion, useCostPreview, useCreateDraft, useDownloadVersionPdf, useRecipe, useRecipeVersion, useUpdateDraft } from './api'
+import { recipeKeys, useCopyVersion, useCostPreview, useCreateDraft, useDownloadVersionPdf, useRecipe, useRecipeVersion, useUpdateDraft, useUpdateTeaching } from './api'
 import { CostView } from './CostView'
 import { RecipeImageCard } from './RecipeImageCard'
-import { type DraftForm, draftSchema, emptyIngredient, toForm, toPayload } from './schemas'
+import { blankToNull, type DraftForm, draftSchema, emptyIngredient, toForm, toPayload } from './schemas'
 import { DiscardModal, PublishModal } from './VersionModals'
 
 const MENU_UNITS = ['PORTION', 'PLATE', 'BOWL', 'CUP', 'SET'].map((value) => ({ value }))
@@ -80,11 +81,15 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
   const { message } = App.useApp()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  // readOnly locks everything that affects cost; a published version can still get usage texts and notes edited.
   const readOnly = !canEdit || (!!version && version.status !== 'DRAFT')
+  const canEditTeaching = canEdit && version?.status === 'PUBLISHED'
+  const [teachingEdit, setTeachingEdit] = useState(false)
   const outputCode = recipe.output_material_code
 
   const createDraft = useCreateDraft(recipe.id)
   const updateDraft = useUpdateDraft(version?.id ?? 0)
+  const updateTeaching = useUpdateTeaching(version?.id ?? 0)
   const preview = useCostPreview(version?.id ?? 0)
   const copy = useCopyVersion()
   const pdf = useDownloadVersionPdf()
@@ -104,7 +109,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
   } = useForm<DraftForm>({
     resolver: zodResolver(draftSchema),
     defaultValues: toForm(version, { output_unit_code: outputCode ? '' : 'PORTION' }),
-    disabled: readOnly,
+    disabled: readOnly && !teachingEdit,
   })
   const { fields, append, remove, move } = useFieldArray({ control, name: 'ingredients' })
   const lines = useWatch({ control, name: 'ingredients' })
@@ -172,6 +177,34 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
     }
   }
   const save = () => void handleSubmit(submitDraft)()
+
+  const saveTeaching = async () => {
+    if (!version) return
+    const values = getValues()
+    try {
+      const updated = await updateTeaching.mutateAsync({
+        lines: values.ingredients.map((line, index) => ({
+          line_no: index + 1,
+          usage_text: blankToNull(line.usage_text),
+          note: blankToNull(line.note),
+        })),
+        instructions: values.instructions.split('\n').map((step) => step.trim()).filter(Boolean),
+        note: blankToNull(values.note),
+        lock_version: version.lock_version,
+      })
+      queryClient.setQueryData(recipeKeys.version(updated.id), updated)
+      reset(toForm(updated, { output_unit_code: '' }))
+      setTeachingEdit(false)
+      message.success('บันทึกหน่วยใช้ / หมายเหตุแล้ว')
+    } catch (error) {
+      message.error(errorMessage(error))
+    }
+  }
+  const cancelTeaching = () => {
+    reset(toForm(version, { output_unit_code: '' }))
+    setTeachingEdit(false)
+  }
+  const lastTeachingEdit = version?.formula_json.teachingEdits?.at(-1)
 
   const runPreview = handleSubmit((values) =>
     preview.mutate({
@@ -244,9 +277,27 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
         }
         extra={
           readOnly ? (
-            canEdit && <Button icon={<CopyOutlined />} disabled={hasDraft} loading={copy.isPending} onClick={copyToDraft}>
-              {hasDraft ? 'มีร่างอยู่แล้ว' : 'คัดลอกเป็นร่างใหม่'}
-            </Button>
+            teachingEdit ? (
+              <Space wrap>
+                <Button onClick={cancelTeaching}>ยกเลิก</Button>
+                <Button type="primary" icon={<SaveOutlined />} loading={updateTeaching.isPending} onClick={saveTeaching}>
+                  บันทึกหน่วยใช้ / หมายเหตุ
+                </Button>
+              </Space>
+            ) : (
+              <Space wrap>
+                {canEditTeaching && (
+                  <Button icon={<EditOutlined />} title="แก้หน่วยใช้ หมายเหตุ และวิธีทำ โดยไม่กระทบต้นทุน" onClick={() => setTeachingEdit(true)}>
+                    แก้ไขหน่วยใช้ / หมายเหตุ
+                  </Button>
+                )}
+                {canEdit && (
+                  <Button icon={<CopyOutlined />} disabled={hasDraft} loading={copy.isPending} onClick={copyToDraft}>
+                    {hasDraft ? 'มีร่างอยู่แล้ว' : 'คัดลอกเป็นร่างใหม่'}
+                  </Button>
+                )}
+              </Space>
+            )
           ) : (
             <Space wrap>
               {version && canPublish && (
@@ -273,7 +324,19 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
           <Alert
             type="info"
             showIcon
-            title={canEdit ? "เวอร์ชันนี้แก้ไขไม่ได้ หากต้องการเปลี่ยนสูตรให้คัดลอกเป็นร่างใหม่" : "คุณมีสิทธิ์ดูสูตรอาหารเท่านั้น"}
+            title={
+              !canEdit
+                ? 'คุณมีสิทธิ์ดูสูตรอาหารเท่านั้น'
+                : teachingEdit
+                  ? 'กำลังแก้ไขหน่วยใช้ หมายเหตุ และวิธีทำ — วัตถุดิบ ปริมาณ หน่วย และ Yield ถูกล็อกไว้ ต้นทุนไม่เปลี่ยน'
+                  : canEditTeaching
+                    ? 'ส่วนที่มีผลต่อต้นทุนแก้ไขไม่ได้ (ต้องคัดลอกเป็นร่างใหม่) แต่แก้หน่วยใช้ / หมายเหตุ / วิธีทำได้'
+                    : 'เวอร์ชันนี้แก้ไขไม่ได้ หากต้องการเปลี่ยนสูตรให้คัดลอกเป็นร่างใหม่'
+            }
+            description={
+              lastTeachingEdit &&
+              `แก้หน่วยใช้ / หมายเหตุล่าสุดโดย ${lastTeachingEdit.by} เมื่อ ${dayjs(lastTeachingEdit.at).format('DD/MM/YYYY HH:mm')}`
+            }
             style={{ marginBottom: 16 }}
           />
         )}
@@ -282,7 +345,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
           <Row gutter={16}>
             <Col xs={24} md={10}>
               <Form.Item label="ชื่อสูตร" required validateStatus={errors.recipe_name && 'error'} help={errors.recipe_name?.message}>
-                <Controller control={control} name="recipe_name" render={({ field }) => <Input {...field} maxLength={255} />} />
+                <Controller control={control} name="recipe_name" render={({ field }) => <Input {...field} maxLength={255} disabled={readOnly} />} />
               </Form.Item>
             </Col>
             <Col xs={12} md={4}>
@@ -293,7 +356,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                 help={errors.output_quantity?.message}
                 tooltip="ปริมาณที่ใช้ได้จริงหลังผลิต"
               >
-                <Controller control={control} name="output_quantity" render={({ field }) => <Input {...field} inputMode="decimal" />} />
+                <Controller control={control} name="output_quantity" render={({ field }) => <Input {...field} inputMode="decimal" disabled={readOnly} />} />
               </Form.Item>
             </Col>
             <Col xs={12} md={4}>
@@ -303,9 +366,9 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                   name="output_unit_code"
                   render={({ field }) =>
                     outputCode ? (
-                      <Select {...field} options={unitOptions(outputCode)} placeholder="เลือกหน่วย" />
+                      <Select {...field} options={unitOptions(outputCode)}                       placeholder="เลือกหน่วย" disabled={readOnly} />
                     ) : (
-                      <AutoComplete {...field} options={MENU_UNITS} />
+                                            <AutoComplete {...field} options={MENU_UNITS} disabled={readOnly} />
                     )
                   }
                 />
@@ -342,7 +405,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                   render={({ field, fieldState }) => (
                     <IngredientSelect
                       value={field.value}
-                      disabled={field.disabled}
+                      disabled={readOnly}
                       status={fieldState.error && 'error'}
                       known={
                         ingredientMap[field.value] ??
@@ -368,7 +431,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                   control={control}
                   name={`ingredients.${index}.quantity`}
                   render={({ field, fieldState }) => (
-                    <Input {...field} inputMode="decimal" status={fieldState.error && 'error'} title={fieldState.error?.message} />
+                    <Input {...field} inputMode="decimal" disabled={readOnly} status={fieldState.error && 'error'} title={fieldState.error?.message} />
                   )}
                 />
               ),
@@ -384,6 +447,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                     <Select
                       {...field}
                       style={{ width: '100%' }}
+                      disabled={readOnly}
                       status={fieldState.error && 'error'}
                       options={unitOptions(lines?.[index]?.material_code ?? '')}
                       placeholder="หน่วย"
@@ -417,10 +481,26 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                       {...field}
                       inputMode="decimal"
                       placeholder="1"
+                      disabled={readOnly}
                       status={fieldState.error && 'error'}
                       title={fieldState.error?.message}
                     />
                   )}
+                />
+              ),
+            },
+            {
+              title: (
+                <Tooltip title="หน่วยที่พนักงานใช้จริง สำหรับสอนและพิมพ์ใน PDF เช่น 2 ทัพพี (ไม่ใช้คำนวณต้นทุน)">
+                  หน่วยใช้
+                </Tooltip>
+              ),
+              width: 150,
+              render: (_, __, index) => (
+                <Controller
+                  control={control}
+                  name={`ingredients.${index}.usage_text`}
+                  render={({ field }) => <Input {...field} maxLength={100} placeholder="เช่น 2 ทัพพี" />}
                 />
               ),
             },
@@ -462,7 +542,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
                 <Controller control={control} name="note" render={({ field }) => <Input.TextArea {...field} rows={2} maxLength={1000} />} />
               </Form.Item>
               <Form.Item label="สิ่งที่เปลี่ยนในเวอร์ชันนี้">
-                <Controller control={control} name="change_note" render={({ field }) => <Input.TextArea {...field} rows={2} maxLength={1000} />} />
+                <Controller control={control} name="change_note" render={({ field }) => <Input.TextArea {...field} rows={2} maxLength={1000} disabled={readOnly} />} />
               </Form.Item>
             </Col>
           </Row>
@@ -485,8 +565,8 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
             <Button
               icon={<FilePdfOutlined />}
               loading={pdf.isPending}
-              disabled={!version || isDirty}
-              title={isDirty ? 'กรุณาบันทึกก่อนดาวน์โหลด PDF' : 'สูตร 1 หน้า A4 คิดต้นทุน ณ วันที่และสาขาที่เลือก'}
+              disabled={!version || isDirty || teachingEdit}
+              title={isDirty || teachingEdit ? 'กรุณาบันทึกก่อนดาวน์โหลด PDF' : 'สูตร 1 หน้า A4 คิดต้นทุน ณ วันที่และสาขาที่เลือก'}
               onClick={downloadPdf}
             >
               PDF

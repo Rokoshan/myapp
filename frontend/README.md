@@ -103,9 +103,10 @@ src/
 | `/recipes` | รายการสูตร ค้นหา กรอง สร้างสูตรใหม่ |
 | `/recipes/:recipeId` | ข้อมูลสูตร ประวัติเวอร์ชัน และต้นทุนตามวันที่/สาขา |
 | `/recipes/:recipeId/versions/new` | สร้างร่างแรกของสูตร |
-| `/recipe-versions/:versionId` | แก้ร่าง หรือดูเวอร์ชันที่ Publish แล้ว พร้อมคำนวณต้นทุนแบบไม่บันทึก |
+| `/recipe-versions/:versionId` | แก้ร่าง หรือดูเวอร์ชันที่ Publish แล้ว พร้อมคำนวณต้นทุนแบบไม่บันทึก; เวอร์ชันที่ Publish แล้วแก้ "หน่วยใช้" หมายเหตุ และวิธีทำได้ (ไม่กระทบต้นทุน) |
+| `/recipe-display-names` | จับคู่รหัสวัตถุดิบหลายตัวให้ใช้ชื่อเดียวกันใน PDF สูตร (ดูต้องมี `recipes.view`, แก้ต้องมี `recipes.edit`) |
 | `/recipe-imports` | นำเข้าสูตรจาก Excel: ดาวน์โหลด Template ตรวจไฟล์ ดูต้นทุนตัวอย่าง แล้วสร้างเป็นร่าง |
-| `/food-cost` | ต้นทุนสูตรครัวกลาง และ Food Cost % เมนูสาขา (รวม Set Menu) |
+| `/food-cost` | ต้นทุนสูตรครัวกลาง และ Food Cost % เมนูสาขา (รวม Set Menu) พร้อมเปรียบเทียบทุกสาขา และจำนวนส่วนประกอบที่ขายในแต่ละ Set |
 | `/set-menus` | กำหนดส่วนประกอบ Set Menu โปรโมชั่น และดู Set ที่พบในบิล (รายการชื่อลงท้าย `**`) ต้องมี `food_cost.view` + `scope.branch`; แก้ไขต้องมี `recipes.edit` |
 
 ## API ที่ Backend ต้องมี
@@ -137,6 +138,11 @@ Food Cost % ของ Set ใช้ราคาขายเฉลี่ย (`eff
 | `GET` | `/api/v1/recipe-versions/{id}` | `RecipeVersion` |
 | `PUT` | `/api/v1/recipe-versions/{id}` | `RecipeVersion` (Body = `DraftInput` + `lock_version`) |
 | `POST` | `/api/v1/recipe-versions/{id}/copy` | `RecipeVersion` (ร่างใหม่) |
+| `PATCH` | `/api/v1/recipe-versions/{id}/teaching` | `RecipeVersion` แก้ `usage_text`/`note` รายบรรทัด, `instructions`, `note` ของเวอร์ชัน PUBLISHED (Body = `lines:[{line_no, usage_text, note}]`, `instructions`, `note`, `lock_version`; ประวัติอยู่ใน `formula_json.teachingEdits`) |
+| `GET` | `/api/v1/recipe-display-names` | `[{material_code, display_name, material_name, updated_by, updated_at}]` |
+| `POST` | `/api/v1/recipe-display-names` | `{saved}` (Body = `display_name`, `material_codes[]`; รหัสเดิมถูกย้ายมาชื่อนี้) |
+| `DELETE` | `/api/v1/recipe-display-names/{material_code}` | `{deleted}` |
+| `GET` | `/api/v1/food-cost/branch-compare?year=&month=` | `{total, branches:[{branch_key, short_name, branch_name, average_food_cost_percent, sold_cost, sold_amount, groups}]}` |
 | `POST` | `/api/v1/recipe-versions/{id}/cost-preview` | `CostResult` (Body = `DraftInput` + `cost_date`, `branch_key`) |
 | `POST` | `/api/v1/recipe-versions/{id}/publish` | `RecipeVersion` + `costing`, `price_sync` (Body = `effective_from`, `lock_version`) |
 | `POST` | `/api/v1/recipe-versions/{id}/discard` | `RecipeVersion` + `price_sync` (Body = `reason`, `lock_version`) |

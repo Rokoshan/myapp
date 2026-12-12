@@ -2,7 +2,10 @@ import { Alert, Descriptions, Table, Tag, Typography } from 'antd'
 import type { CostLine, CostResult } from '../../api/types'
 import { formatDate, formatMoney, formatQuantity } from '../../lib/format'
 
+const num = (v: string | null | undefined) => Number(v ?? 0)
+
 export function CostView({ cost }: { cost: CostResult }) {
+  const linesTotal = cost.lines.reduce((sum, line) => sum + num(line.line_cost), 0)
   return (
     <>
       {!cost.is_complete && (
@@ -38,9 +41,10 @@ export function CostView({ cost }: { cost: CostResult }) {
         dataSource={cost.lines}
         scroll={{ x: 900 }}
         columns={[
-          { title: '#', dataIndex: 'line_no', width: 50 },
+          { title: '#', dataIndex: 'line_no', width: 60, sorter: (a, b) => a.line_no - b.line_no, defaultSortOrder: 'ascend' },
           {
             title: 'วัตถุดิบ',
+            sorter: (a, b) => a.material_name.localeCompare(b.material_name, 'th'),
             render: (_, line) => (
               <>
                 <div>{line.material_name}</div>
@@ -62,11 +66,13 @@ export function CostView({ cost }: { cost: CostResult }) {
           {
             title: 'ใช้จริง (หน่วยฐาน)',
             align: 'right',
+            sorter: (a, b) => num(a.base_quantity) - num(b.base_quantity),
             render: (_, line) => `${formatQuantity(line.base_quantity)} ${line.base_unit}`,
           },
           {
             title: 'ราคา/หน่วยฐาน',
             align: 'right',
+            sorter: (a, b) => num(a.unit_price) - num(b.unit_price),
             render: (_, line) => (line.unit_price == null ? '-' : formatQuantity(line.unit_price)),
           },
           {
@@ -77,7 +83,16 @@ export function CostView({ cost }: { cost: CostResult }) {
           {
             title: 'ต้นทุน',
             align: 'right',
+            sorter: (a, b) => num(a.line_cost) - num(b.line_cost),
             render: (_, line) => <Typography.Text strong>{formatMoney(line.line_cost)}</Typography.Text>,
+          },
+          {
+            title: '% ของต้นทุน',
+            align: 'right',
+            width: 120,
+            sorter: (a, b) => num(a.line_cost) - num(b.line_cost),
+            render: (_, line) =>
+              linesTotal > 0 && line.line_cost != null ? `${((num(line.line_cost) / linesTotal) * 100).toFixed(1)}%` : '-',
           },
         ]}
       />

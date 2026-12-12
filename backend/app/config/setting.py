@@ -6,8 +6,11 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-env_path = Path(__file__).resolve().parent.parent.parent / ".env"
-load_dotenv(env_path)
+_backend_dir = Path(__file__).resolve().parent.parent.parent
+# backend/.env takes precedence; fall back to the repo-root .env shared with docker-compose.
+for env_path in (_backend_dir / ".env", _backend_dir.parent / ".env"):
+    if env_path.is_file():
+        load_dotenv(env_path)
 
 class Settings:
     """Application settings"""

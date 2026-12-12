@@ -239,6 +239,59 @@ class RecipeRepository:
             (effective_from, json.dumps(formula, ensure_ascii=False), published_by, version_id))
         self.replace_materials(version_id, formula)
 
+    def update_teaching(self, version_id: int, formula: dict) -> None:
+        """Replace formula_json of a published version (display-only fields changed; materials stay the same)."""
+        self._execute(
+            "UPDATE recipe_versions SET formula_json = %s, lock_version = lock_version + 1 "
+            "WHERE id = %s AND status = 'PUBLISHED'",
+            (json.dumps(formula, ensure_ascii=False), version_id))
+
+    # --- PDF display names ----------------------------------------------------------------------
+
+    _display_names_ready = False
+
+    def ensure_display_names_table(self) -> None:
+        if RecipeRepository._display_names_ready:
+            return
+        self._execute(
+            "CREATE TABLE IF NOT EXISTS ingredient_display_names ("
+            " material_code VARCHAR(50) NOT NULL PRIMARY KEY,"
+            " display_name VARCHAR(255) NOT NULL,"
+            " updated_by VARCHAR(100) NULL,"
+            " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+            " KEY ix_ingredient_display_names_name (display_name)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+        RecipeRepository._display_names_ready = True
+
+    def list_display_names(self) -> list[dict]:
+        self.ensure_display_names_table()
+        return self._all("SELECT material_code, display_name, updated_by, updated_at FROM ingredient_display_names "
+                         "ORDER BY display_name, material_code")
+
+    def display_names(self, material_codes: list[str]) -> dict[str, str]:
+        self.ensure_display_names_table()
+        codes = list(dict.fromkeys(material_codes))
+        if not codes:
+            return {}
+        rows = self._all("SELECT material_code, display_name FROM ingredient_display_names WHERE material_code IN "
+                         f"({', '.join(['%s'] * len(codes))})", codes)
+        return {row["material_code"]: row["display_name"] for row in rows}
+
+    def save_display_names(self, display_name: str, material_codes: list[str], updated_by: str) -> None:
+        self.ensure_display_names_table()
+        with self.transaction():
+            for code in dict.fromkeys(material_codes):
+                self._execute(
+                    "INSERT INTO ingredient_display_names (material_code, display_name, updated_by) VALUES (%s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE display_name = VALUES(display_name), updated_by = VALUES(updated_by)",
+                    (code, display_name, updated_by))
+
+    def delete_display_name(self, material_code: str) -> bool:
+        self.ensure_display_names_table()
+        with self.transaction():
+            _, count = self._execute("DELETE FROM ingredient_display_names WHERE material_code = %s", (material_code,))
+        return count > 0
+
     def discard(self, version_id: int, *, discarded_by: str, reason: str) -> None:
         self._execute(
             "UPDATE recipe_versions SET status = 'DISCARDED', effective_from = NULL, discarded_by = %s, "

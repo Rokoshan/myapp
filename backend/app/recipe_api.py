@@ -66,6 +66,7 @@ class DraftIngredientIn(BaseModel):
     unit_code: Code
     yield_factor: YieldFactor = None
     note: _optional_text(500) = None
+    usage_text: _optional_text(100) = None
 
 
 class DraftIn(BaseModel):
@@ -106,6 +107,30 @@ class DiscardIn(BaseModel):
 class RecalculateIn(BaseModel):
     cost_date: date | None = None
     branch_key: BranchKey = None
+
+
+class TeachingLineIn(BaseModel):
+    line_no: int = Field(ge=1)
+    usage_text: _optional_text(100) = None
+    note: _optional_text(500) = None
+
+
+class TeachingIn(BaseModel):
+    lines: list[TeachingLineIn] = Field(default_factory=list, max_length=200)
+    instructions: list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = \
+        Field(default_factory=list, max_length=100)
+    note: _optional_text(2000) = None
+    lock_version: int = Field(ge=1)
+
+    @field_validator("instructions")
+    @classmethod
+    def _drop_blank(cls, value: list[str]) -> list[str]:
+        return [step for step in value if step]
+
+
+class DisplayNamesIn(BaseModel):
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    material_codes: list[Code] = Field(min_length=1, max_length=200)
 
 
 _mongo_client = None
@@ -210,6 +235,35 @@ def recipe_ingredients(
     return service.search_ingredients(q, code_list, limit)
 
 
+# --- PDF display names ---------------------------------------------------------------------------
+
+@router.get("/recipe-display-names")
+def list_display_names(service: Service):
+    """Ingredient code -> name printed in recipe PDFs (e.g. several fish-sauce brands -> "น้ำปลา")."""
+    rows = service.repo.list_display_names()
+    found = service.ingredients.find_ingredients([row["material_code"] for row in rows]) if rows else {}
+    return to_json([{**row, "material_name": (found.get(row["material_code"]) or {}).get("name")} for row in rows])
+
+
+@router.post("/recipe-display-names")
+def save_display_names(data: DisplayNamesIn, service: Service):
+    """Map one or more ingredient codes to a PDF display name (replaces existing mappings of those codes)."""
+    codes = list(dict.fromkeys(data.material_codes))
+    found = service.ingredients.find_ingredients(codes)
+    missing = [code for code in codes if code not in found]
+    if missing:
+        raise HTTPException(422, f"ไม่พบวัตถุดิบ: {', '.join(missing)}")
+    service.repo.save_display_names(data.display_name, codes, service.actor)
+    return {"saved": len(codes)}
+
+
+@router.delete("/recipe-display-names/{material_code}")
+def delete_display_name(material_code: str, service: Service):
+    if not service.repo.delete_display_name(material_code):
+        raise HTTPException(404, "ไม่พบชื่อที่ตั้งไว้")
+    return {"deleted": material_code}
+
+
 # --- recipes -------------------------------------------------------------------------------------
 
 @router.get("/recipes")
@@ -278,6 +332,13 @@ def get_version(version_id: int, service: Service):
 @router.put("/recipe-versions/{version_id}")
 def update_draft(version_id: int, data: DraftUpdate, service: Service):
     return to_json(service.update_draft(version_id, _draft(data), data.lock_version))
+
+
+@router.patch("/recipe-versions/{version_id}/teaching")
+def update_teaching(version_id: int, data: TeachingIn, service: Service):
+    """Edit usage texts, line notes, instructions and note of a PUBLISHED version (costs are not affected)."""
+    return to_json(service.update_teaching(version_id, data.model_dump(exclude={"lock_version"}),
+                                           data.lock_version))
 
 
 @router.post("/recipe-versions/{version_id}/copy", status_code=201)

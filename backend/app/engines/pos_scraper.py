@@ -2068,4 +2068,52 @@ class POSScraper(BaseScraper):
         ]
         if failures:
             raise RuntimeError("Ending template update failed:\n" + "\n".join(failures))
+
+    async def import_stockonly(self, year: int, month: int, max_concurrency: int, max_attempts: int):
+        run_id = uuid4().hex[:12]
+        stock_only_url = 'http://203.150.199.46/promisesystem7/Reports/report_sale_stockonly.aspx?ID=520&Order=130&GroupID=8'
         
+        logger.info("Starting stock-only import for %s year=%d month=%d", run_id, year, month)
+        
+        branchkeys = self.tran_repo.execute_custom_query("SELECT branchkey FROM shopinfo WHERE branchkey <> '1'")
+        
+        sem = asyncio.Semaphore(max_concurrency)
+        self.page = await self.login()
+        
+        async def stockonly_import(branchkey: str):
+            logger.info("Importing stock-only for branch %s", branchkey)
+        
+            async with sem:
+                page = await self.context.new_page()
+                
+                try:
+                    await page.goto(stock_only_url, timeout=60000)
+                    
+                    await page.locator('input#optViewByMonth').click()
+                    
+                    monthyear_box = page.locator('div#MonthYearDate_DateText')
+                    await monthyear_box.locator('select[name="MonthYearDate_Month"]').select_option(str(month))
+                    await monthyear_box.locator('select[name="MonthYearDate_Year"]').select_option(str(year))
+                    
+                    branch_dropdown = page.locator('select#cboShopInfo')
+                    
+                    await branch_dropdown.select_option(branchkey)
+                    await page.locator('input#SubmitForm').dispatch_event("click")
+                    await page.wait_for_load_state("networkidle")
+                    
+                except Exception as e:
+                    logger.error("Failed to import stock-only for %s: %s", run_id, e)
+                    
+                finally:
+                    await page.close()
+                    
+            
+        
+        tasks = [stockonly_import(str(branchkey).strip()) for branchkey in branchkeys]
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return
+
+if __name__ == "__main__":
+    import asyncio
+    scraper = POSScraper(headless=False)  # Replace with the actual class name
+    asyncio.run(scraper.import_stockonly(year=2026, month=12, max_concurrency= 5, max_attempts=3))

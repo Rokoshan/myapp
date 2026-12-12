@@ -29,6 +29,7 @@ export function AppLayout() {
     }
   }
   const selected = pathname.startsWith('/recipe-imports') ? '/recipe-imports'
+    : pathname.startsWith('/recipe-display-names') ? '/recipe-display-names'
     : pathname.startsWith('/recipe') ? '/recipes'
     : pathname.startsWith('/material-cost') ? '/material-cost'
     : pathname.startsWith('/food-cost') ? '/food-cost'
@@ -48,6 +49,7 @@ export function AppLayout() {
         { key: '/', label: <Link to="/">Portal</Link> },
         ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipes', label: <Link to="/recipes">Recipes</Link> }] : []),
         ...(user?.permissions.includes('recipes.edit') ? [{ key: '/recipe-imports', label: <Link to="/recipe-imports">Recipe Import</Link> }] : []),
+        ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipe-display-names', label: <Link to="/recipe-display-names">ชื่อใน PDF</Link> }] : []),
         ...(user?.permissions.includes('material_cost.view') ? [{ key: '/material-cost', label: <Link to="/material-cost">Material Cost</Link> }] : []),
         ...(user?.permissions.includes('food_cost.view') ? [{ key: '/food-cost', label: <Link to="/food-cost">Food Cost</Link> }] : []),
                 ...(user?.permissions.includes('food_cost.view') && user.permissions.includes('scope.branch')

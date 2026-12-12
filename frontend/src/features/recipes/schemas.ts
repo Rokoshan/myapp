@@ -24,6 +24,7 @@ export const draftSchema = z.object({
         unit_code: z.string().min(1, 'เลือกหน่วย'),
         yield_factor: yieldFactor,
         note: z.string().max(500),
+        usage_text: z.string().max(100),
       }),
     )
     .min(1, 'ต้องมีวัตถุดิบอย่างน้อย 1 รายการ'),
@@ -40,6 +41,7 @@ export const emptyIngredient: DraftForm['ingredients'][number] = {
   unit_code: '',
   yield_factor: '',
   note: '',
+  usage_text: '',
 }
 
 export function toForm(version: RecipeVersion | undefined, defaults: { output_unit_code: string }): DraftForm {
@@ -67,6 +69,7 @@ export function toForm(version: RecipeVersion | undefined, defaults: { output_un
         unit_code: line.unitCode,
         yield_factor: line.yieldFactor ?? '',
         note: line.note ?? '',
+        usage_text: line.usageText ?? '',
       })),
     instructions: (formula.instructions ?? []).join('\n'),
     note: formula.note ?? '',
@@ -74,7 +77,7 @@ export function toForm(version: RecipeVersion | undefined, defaults: { output_un
   }
 }
 
-const blankToNull = (v: string) => (v.trim() ? v.trim() : null)
+export const blankToNull = (v: string) => (v.trim() ? v.trim() : null)
 
 export function toPayload(form: DraftForm): DraftInput {
   return {
@@ -87,6 +90,7 @@ export function toPayload(form: DraftForm): DraftInput {
       unit_code: line.unit_code,
       yield_factor: blankToNull(line.yield_factor),
       note: blankToNull(line.note),
+      usage_text: blankToNull(line.usage_text),
     })),
     instructions: form.instructions
       .split('\n')
