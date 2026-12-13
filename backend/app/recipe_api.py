@@ -23,7 +23,7 @@ from app.repositories.recipe_repository import RecipeRepository, open_connection
 from app.services import recipe_excel
 from app.services.recipe_costing import plain, quantize
 from app.services.recipe_pdf import render_recipe_pdf
-from app.services.recipe_service import IMAGE_MAX_BYTES, RecipeService, thai_today
+from app.services.recipe_service import IMAGE_MAX_BYTES, RecipeError, RecipeService, thai_today
 
 logger = logging.getLogger("app.recipe_api")
 router = APIRouter(prefix="/api/v1", tags=["recipes"])
@@ -97,6 +97,23 @@ class CostPreviewIn(DraftIn):
 class PublishIn(BaseModel):
     effective_from: date
     lock_version: int = Field(ge=1)
+
+
+class BulkPublishItem(BaseModel):
+    version_id: int = Field(ge=1)
+    lock_version: int = Field(ge=1)
+
+
+class BulkPublishIn(BaseModel):
+    effective_from: date
+    items: list[BulkPublishItem] = Field(min_length=1, max_length=200)
+
+    @field_validator("items")
+    @classmethod
+    def _unique(cls, value: list[BulkPublishItem]) -> list[BulkPublishItem]:
+        if len({item.version_id for item in value}) != len(value):
+            raise ValueError("เลือกร่างซ้ำกัน")
+        return value
 
 
 class DiscardIn(BaseModel):
@@ -448,6 +465,58 @@ def publish(version_id: int, data: PublishIn, service: Service):
 def discard(version_id: int, data: DiscardIn, service: Service):
     """Discard a draft, or a published version before its effective date."""
     return to_json(service.discard(version_id, data.reason, data.lock_version))
+
+
+@router.get("/recipe-drafts")
+def list_drafts(
+    request: Request,
+    service: Service,
+    recipe_type: Literal["CENTRAL_KITCHEN", "BRANCH"] | None = None,
+):
+    """Open drafts waiting to be published (limited to the user's scopes)."""
+    if recipe_type:
+        check_type(request, recipe_type)
+    types = [recipe_type] if recipe_type else sorted(allowed_types(request))
+    return {"items": to_json(service.repo.list_drafts(types))}
+
+
+@router.post("/recipe-drafts/publish")
+def publish_drafts(request: Request, data: BulkPublishIn, service: Service):
+    """Publish several drafts with one effective_from. Each draft is published on its own (same rules as
+    /recipe-versions/{id}/publish), central kitchen recipes first; failures are reported per item and do not
+    stop the others. 403 (nothing published) if any draft is outside the user's scopes."""
+    targets = []
+    for item in data.items:
+        version = service.repo.get_version(item.version_id)
+        recipe = service.repo.get_recipe(version["recipe_id"]) if version else None
+        if recipe is not None:
+            check_type(request, recipe["recipe_type"])
+        targets.append((item, version, recipe))
+    targets.sort(key=lambda t: t[2] is None or t[2]["recipe_type"] != "CENTRAL_KITCHEN")
+    results = []
+    for item, version, recipe in targets:
+        result = {"version_id": item.version_id, "recipe_id": recipe and recipe["id"],
+                  "recipe_code": recipe and recipe["recipe_code"], "recipe_type": recipe and recipe["recipe_type"],
+                  "recipe_name": version and version["recipe_name"], "version_no": version and version["version_no"],
+                  "ok": False, "error": None}
+        if recipe is None:
+            result["error"] = f"ไม่พบเวอร์ชัน id {item.version_id}"
+        else:
+            try:
+                published = service.publish(item.version_id, data.effective_from, item.lock_version)
+                result.update(ok=True, cost_complete=(published.get("costing") or {}).get("is_complete"))
+            except RecipeError as exc:
+                result["error"] = "; ".join(exc.detail) if isinstance(exc.detail, list) else str(exc.detail)
+            except Exception:
+                error_id = uuid4().hex
+                logger.exception("Bulk publish failed version=%s error_id=%s", item.version_id, error_id)
+                result["error"] = f"เกิดข้อผิดพลาด (error_id={error_id})"
+        results.append(result)
+    published_count = sum(1 for r in results if r["ok"])
+    logger.info("Bulk publish effective=%s published=%s failed=%s", data.effective_from, published_count,
+                len(results) - published_count)
+    return to_json({"effective_from": data.effective_from, "published": published_count,
+                    "failed": len(results) - published_count, "items": results})
 
 
 @router.post("/recipe-versions/{version_id}/costings", status_code=201)

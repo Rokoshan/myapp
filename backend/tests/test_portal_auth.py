@@ -3,6 +3,7 @@ import os
 import tempfile
 import time
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -183,6 +184,50 @@ class PortalAuthTests(unittest.TestCase):
         self.service.get_version.return_value = {"id": 10}
         self.assertEqual(self.client.get("/api/v1/recipe-versions/10").status_code, 200)
         self.assertEqual(self.client.get("/api/v1/recipe-versions/20").status_code, 403)
+
+    def test_bulk_publish_requires_publish_permission_and_scope(self):
+        save_user("ckpub", self.password, False, ["recipes.publish", "scope.central_kitchen"])
+        repo = self._real_service_dependency(
+            {1: {"id": 1, "recipe_code": "CK1", "recipe_type": "CENTRAL_KITCHEN"},
+             2: {"id": 2, "recipe_code": "BR1", "recipe_type": "BRANCH"},
+             3: {"id": 3, "recipe_code": "CK2", "recipe_type": "CENTRAL_KITCHEN"}},
+            {10: {"recipe_id": 1, "recipe_name": "น้ำซุป", "version_no": 2},
+             20: {"recipe_id": 2, "recipe_name": "ผัดไทย", "version_no": 1},
+             30: {"recipe_id": 3, "recipe_name": "ซอส", "version_no": 1}})
+        repo.list_drafts.return_value = []
+        body = {"effective_from": "2026-12-20", "items": [{"version_id": 10, "lock_version": 3}]}
+        headers = self.login("editor")
+        self.assertEqual(self.client.post("/api/v1/recipe-drafts/publish", json=body, headers=headers).status_code,
+                         403)
+        self.client.cookies.clear()
+        headers = self.login("ckpub")
+        self.assertEqual(self.client.get("/api/v1/recipe-drafts").status_code, 200)
+        repo.list_drafts.assert_called_once_with(["CENTRAL_KITCHEN"])
+        self.assertEqual(self.client.get("/api/v1/recipe-drafts?recipe_type=BRANCH").status_code, 403)
+        mixed = {**body, "items": [*body["items"], {"version_id": 20, "lock_version": 1}]}
+        self.assertEqual(self.client.post("/api/v1/recipe-drafts/publish", json=mixed, headers=headers).status_code,
+                         403)
+        self.service.publish.assert_not_called()
+        duplicate = {**body, "items": body["items"] * 2}
+        self.assertEqual(self.client.post("/api/v1/recipe-drafts/publish", json=duplicate,
+                                          headers=headers).status_code, 422)
+
+        from app.services.recipe_service import RecipeError
+
+        def publish(version_id, effective_from, lock_version):
+            if version_id == 30:
+                raise RecipeError(409, "มี V1 มีผลวันที่ 2026-12-20 อยู่แล้ว")
+            return {"costing": {"is_complete": True}}
+        self.service.publish.side_effect = publish
+        body["items"] += [{"version_id": 30, "lock_version": 1}, {"version_id": 99, "lock_version": 1}]
+        response = self.client.post("/api/v1/recipe-drafts/publish", json=body, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual((result["published"], result["failed"]), (1, 2))
+        self.assertEqual([(i["version_id"], i["ok"]) for i in result["items"]], [(10, True), (30, False), (99, False)])
+        self.assertIn("อยู่แล้ว", result["items"][1]["error"])
+        self.assertEqual(self.service.publish.call_count, 2)
+        self.service.publish.assert_any_call(10, date(2026, 12, 20), 3)
 
     def test_admin_manages_users_but_not_own_admin_flag(self):
         admin_headers = self.login("admin")

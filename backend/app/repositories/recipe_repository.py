@@ -184,6 +184,20 @@ class RecipeRepository:
     def draft_of(self, recipe_id: int) -> dict | None:
         return self._one(f"SELECT {VERSION_COLUMNS} FROM recipe_versions WHERE draft_recipe_id = %s", (recipe_id,))
 
+    def list_drafts(self, recipe_types: list[str]) -> list[dict]:
+        """Open drafts of recipes of the given types, with the latest published effective date."""
+        if not recipe_types:
+            return []
+        marks = ", ".join(["%s"] * len(recipe_types))
+        return self._all(
+            "SELECT v.id, v.recipe_id, v.version_no, v.recipe_name, v.lock_version, v.change_note, v.created_by, "
+            "v.created_at, r.recipe_code, r.recipe_type, r.branch_key, r.output_material_code, r.is_active, "
+            "(SELECT MAX(p.effective_from) FROM recipe_versions p WHERE p.recipe_id = r.id "
+            "AND p.status = 'PUBLISHED') AS last_effective_from "
+            "FROM recipe_versions v JOIN recipes r ON r.id = v.draft_recipe_id "
+            f"WHERE r.recipe_type IN ({marks}) ORDER BY r.recipe_type, r.recipe_code",
+            tuple(recipe_types))
+
     def next_version_no(self, recipe_id: int) -> int:
         row = self._one("SELECT COALESCE(MAX(version_no), 0) + 1 AS next_no FROM recipe_versions "
                         "WHERE recipe_id = %s", (recipe_id,))

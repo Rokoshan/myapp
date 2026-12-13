@@ -1,4 +1,4 @@
-import { PlusOutlined } from '@ant-design/icons'
+import { CheckSquareOutlined, PlusOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Input, Radio, Select, Space, Table, Tag, Typography } from 'antd'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
@@ -10,6 +10,7 @@ import { formatDate, formatDateTime } from '../../lib/format'
 import { useDebouncedValue } from '../../lib/useDebouncedValue'
 import { BranchSelect } from '../branches/BranchSelect'
 import { useRecipes, type RecipeStatusFilter } from './api'
+import { BulkPublishModal } from './BulkPublishModal'
 import { CreateRecipeModal } from './CreateRecipeModal'
 
 // undefined = every recipe, null = standard (all-branch) recipes, string = one branch.
@@ -17,6 +18,7 @@ type BranchFilter = string | null | undefined
 
 export function RecipeListPage() {
   const canEdit = usePermission('recipes.edit')
+  const canPublish = usePermission('recipes.publish')
   const scopes = useRecipeScopes()
   const [params, setParams] = useSearchParams()
   const requested = params.get('type') as RecipeType | null
@@ -28,6 +30,7 @@ export function RecipeListPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [createOpen, setCreateOpen] = useState(false)
+  const [publishOpen, setPublishOpen] = useState(false)
   const isBranch = recipeType === 'BRANCH'
 
   const { data, isFetching, error } = useRecipes({
@@ -47,9 +50,14 @@ export function RecipeListPage() {
     <Card
       title="สูตรอาหาร"
       extra={
-        canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-          สร้างสูตรใหม่
-        </Button>
+        <Space>
+          {canPublish && <Button icon={<CheckSquareOutlined />} onClick={() => setPublishOpen(true)}>
+            อนุมัติร่าง
+          </Button>}
+          {canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+            สร้างสูตรใหม่
+          </Button>}
+        </Space>
       }
     >
       <Space wrap style={{ marginBottom: 16 }}>
@@ -168,6 +176,8 @@ export function RecipeListPage() {
       />
 
       <CreateRecipeModal open={createOpen} defaultType={recipeType} onClose={() => setCreateOpen(false)} />
+      {canPublish && <BulkPublishModal key={recipeType} open={publishOpen} scopes={scopes} defaultType={recipeType}
+        onClose={() => setPublishOpen(false)} />}
     </Card>
   )
 }

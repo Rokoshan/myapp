@@ -215,6 +215,56 @@ export function useDiscardVersion() {
   })
 }
 
+export interface PendingDraft {
+  id: number
+  recipe_id: number
+  version_no: number
+  recipe_name: string
+  lock_version: number
+  change_note: string | null
+  created_by: string
+  created_at: string
+  recipe_code: string
+  recipe_type: RecipeType
+  branch_key: string | null
+  output_material_code: string | null
+  is_active: boolean
+  last_effective_from: string | null
+}
+
+export interface BulkPublishResult {
+  effective_from: string
+  published: number
+  failed: number
+  items: {
+    version_id: number
+    recipe_id: number | null
+    recipe_code: string | null
+    recipe_name: string | null
+    version_no: number | null
+    ok: boolean
+    error: string | null
+    cost_complete?: boolean | null
+  }[]
+}
+
+export function useRecipeDrafts(recipeType: RecipeType, enabled: boolean) {
+  return useQuery({
+    queryKey: [...recipeKeys.all, 'drafts', recipeType],
+    queryFn: () => api.get<{ items: PendingDraft[] }>('/api/v1/recipe-drafts', { recipe_type: recipeType }),
+    enabled,
+  })
+}
+
+export function useBulkPublish() {
+  const invalidate = useInvalidateRecipes()
+  return useMutation({
+    mutationFn: (input: { effective_from: string; items: { version_id: number; lock_version: number }[] }) =>
+      api.post<BulkPublishResult>('/api/v1/recipe-drafts/publish', input),
+    onSuccess: invalidate,
+  })
+}
+
 export function useCostPreview(versionId: number) {
   return useMutation({
     mutationFn: (input: DraftInput & { cost_date: string; branch_key: string | null }) =>

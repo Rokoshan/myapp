@@ -558,6 +558,8 @@ Food Cost % เมื่อขาย 60 บาทรวม VAT 7%: `9.50 ÷ (60 
 | `POST` | `/api/v1/recipe-versions/{version_id}/cost-preview` | คำนวณต้นทุนโดยไม่บันทึก |
 | `POST` | `/api/v1/recipe-versions/{version_id}/publish` | Publish พร้อม `effective_from` บันทึกต้นทุน และส่งราคา Material |
 | `POST` | `/api/v1/recipe-versions/{version_id}/discard` | ยกเลิก Draft หรือเวอร์ชันที่ยังไม่มีผล (ถ้าเคยส่งราคา Material จะลบราคานั้นและปรับราคาเอกสารใหม่) |
+| `GET` | `/api/v1/recipe-drafts?recipe_type=` | ร่างที่รอการอนุมัติ (เฉพาะประเภทสูตรตามสิทธิ์ของผู้ใช้) พร้อม `lock_version` และวันที่มีผลล่าสุด |
+| `POST` | `/api/v1/recipe-drafts/publish` | ปุ่ม **อนุมัติร่าง** ในหน้ารายการสูตร: `{"effective_from", "items": [{"version_id", "lock_version"}]}` (สูงสุด 200) ทุกร่างมีผลวันเดียวกัน Publish ทีละร่างตามกติกาเดียวกับ Publish ปกติ (ครัวกลางก่อน) ร่างที่ไม่สำเร็จแจ้งผลรายร่างโดยไม่กระทบร่างอื่น ต้องมีสิทธิ์ Publish และถ้ามีร่างนอกสิทธิ์ครัวกลาง/สาขาจะตอบ 403 โดยไม่ Publish เลย |
 | `POST` | `/api/v1/recipe-versions/{version_id}/costings` | บันทึกต้นทุนใหม่ด้วยมือ เช่น หลังราคาวัตถุดิบเปลี่ยน |
 | `GET` | `/api/v1/recipe-versions/{version_id}/image` | รูปเมนูของเวอร์ชัน (404 ถ้าไม่มี) |
 | `POST` | `/api/v1/recipe-versions/{version_id}/image` | อัปโหลด/เปลี่ยนรูปเมนู (multipart field `file`) |
