@@ -55,6 +55,7 @@ export function AppLayout() {
                 ...(user?.permissions.includes('food_cost.view') && user.permissions.includes('scope.branch')
                   ? [{ key: '/set-menus', label: <Link to="/set-menus">Set Menu</Link> }] : []),
         ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">Ingredients</Link> }] : []),
+        ...(user?.admin ? [{ key: '/order-templates', label: <Link to="/order-templates">Order From</Link> }] : []),
         ...(user?.admin ? [{ key: '/users', label: <Link to="/users">Users</Link> }] : []),
       ]} />
       <Layout.Content className="portal-content"><div style={{ maxWidth: 1400, margin: '0 auto' }}><Outlet /></div></Layout.Content>

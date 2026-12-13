@@ -237,6 +237,74 @@ CREATE TABLE IF NOT EXISTS set_menu_not_sets (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Order templates: where each material is ordered from (orderfrom = ck, store, market, weekly, supplier).
+-- ck/store/market/weekly are synced daily from POS (app.jobs.pos_order_template_job, rewritten only when the
+-- template hash changes); supplier rows are maintained by portal admins (source = 'MANUAL').
+CREATE TABLE IF NOT EXISTS order_template_items (
+    orderfrom VARCHAR(20) NOT NULL,
+    material_code VARCHAR(100) NOT NULL,
+    material_name VARCHAR(255) NULL,
+    material_unit VARCHAR(50) NULL,
+    source VARCHAR(10) NOT NULL,
+    pos_document_id INT NULL,
+    line_no SMALLINT UNSIGNED NULL,
+    note VARCHAR(500) NULL,
+    first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_by VARCHAR(64) NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (orderfrom, material_code),
+    KEY idx_order_template_items_material (material_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS order_template_sync (
+    orderfrom VARCHAR(20) NOT NULL PRIMARY KEY,
+    content_hash CHAR(64) NOT NULL,
+    item_count INT NOT NULL,
+    checked_at DATETIME NOT NULL,
+    changed_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS order_template_changes (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    orderfrom VARCHAR(20) NOT NULL,
+    material_code VARCHAR(100) NOT NULL,
+    change_type VARCHAR(10) NOT NULL,
+    old_name VARCHAR(255) NULL,
+    new_name VARCHAR(255) NULL,
+    old_unit VARCHAR(50) NULL,
+    new_unit VARCHAR(50) NULL,
+    changed_by VARCHAR(64) NULL,
+    changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_order_template_changes_at (changed_at),
+    KEY idx_order_template_changes_material (material_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Admin's choice for a material that appears in several templates.
+CREATE TABLE IF NOT EXISTS material_order_sources (
+    material_code VARCHAR(100) NOT NULL PRIMARY KEY,
+    orderfrom VARCHAR(20) NOT NULL,
+    updated_by VARCHAR(64) NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- One row per material for Excel Power Query (same SQL as OrderTemplateRepository.materials).
+CREATE OR REPLACE VIEW material_order_from AS
+SELECT g.material_code,
+       COALESCE(c.material_name, g.material_name) AS material_name,
+       COALESCE(c.material_unit, g.material_unit) AS material_unit,
+       CASE WHEN c.orderfrom IS NOT NULL THEN c.orderfrom WHEN g.orderfrom_count = 1 THEN g.orderfrom_options END AS orderfrom,
+       CASE WHEN c.orderfrom IS NOT NULL THEN 'SELECTED' WHEN g.orderfrom_count = 1 THEN 'SINGLE' ELSE 'UNRESOLVED' END AS orderfrom_status,
+       g.orderfrom_count, g.orderfrom_options,
+       s.orderfrom AS selected_orderfrom, s.updated_by AS selected_by, s.updated_at AS selected_at
+FROM (SELECT material_code,
+             SUBSTRING_INDEX(GROUP_CONCAT(material_name ORDER BY FIELD(orderfrom, 'ck', 'store', 'market', 'weekly', 'supplier') SEPARATOR '\n'), '\n', 1) AS material_name,
+             SUBSTRING_INDEX(GROUP_CONCAT(material_unit ORDER BY FIELD(orderfrom, 'ck', 'store', 'market', 'weekly', 'supplier') SEPARATOR '\n'), '\n', 1) AS material_unit,
+             COUNT(*) AS orderfrom_count,
+             GROUP_CONCAT(orderfrom ORDER BY FIELD(orderfrom, 'ck', 'store', 'market', 'weekly', 'supplier') SEPARATOR ',') AS orderfrom_options
+      FROM order_template_items GROUP BY material_code) g
+LEFT JOIN material_order_sources s ON s.material_code = g.material_code
+LEFT JOIN order_template_items c ON c.material_code = s.material_code AND c.orderfrom = s.orderfrom;
+
 CREATE TABLE IF NOT EXISTS ending_template (
     material_code VARCHAR(15) NOT NULL,
     material_name VARCHAR(255) NOT NULL,

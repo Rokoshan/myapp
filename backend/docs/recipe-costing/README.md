@@ -749,6 +749,14 @@ SHOW CREATE TABLE shopinfo;
 - ระบุกับ Set ที่กำหนดแล้วไม่ได้ (ต้องลบ Set ก่อน) และการบันทึก Set ด้วยรหัสนั้นภายหลังจะยกเลิกการระบุนี้อัตโนมัติ
 - เก็บไว้ใน `set_menu_not_sets` API: `GET /api/v1/set-menus/not-sets`, `PUT /api/v1/set-menus/not-sets/{product_code}` พร้อม `{"product_name"}` และ `DELETE /api/v1/set-menus/not-sets/{product_code}` (แก้ไขได้เฉพาะ Admin) และ `/detected` ส่ง `not_set` ของแต่ละรายการ
 
+## แหล่งสั่งวัตถุดิบ (Order From)
+
+- `orderfrom` มี 5 ค่า: `ck`, `store`, `market`, `weekly` (ดึงจาก Template สั่งของใน POS) และ `supplier` (Admin กำหนดเองในหน้า **Order From** `/order-templates`)
+- งานรายวัน `python -m app.jobs.pos_order_template_job` (ตั้งใน Task Scheduler) ดึงทั้ง 4 Template แล้วคำนวณ SHA-256 ของรายการ (รหัส ชื่อ หน่วย เอกสาร POS ไม่นับลำดับแถว) ถ้าไม่เปลี่ยนจะอัปเดตเฉพาะ `checked_at` ถ้าเปลี่ยนจะเพิ่ม/ลบ/แก้รายการและบันทึกประวัติใน Transaction เดียว Template ที่ดึงไม่ได้หรือว่างจะไม่ถูกล้างข้อมูลเดิม และงานจะจบด้วย error หลังบันทึก Template ที่สำเร็จแล้ว
+- ตาราง: `order_template_items` (1 แถวต่อ Template ต่อวัตถุดิบ: `orderfrom`, `material_code`, `material_name`, `material_unit`, `source` POS/MANUAL, `pos_document_id`, `line_no`, `note`, `first_seen_at`, `updated_by`, `updated_at`), `order_template_sync` (hash และเวลาตรวจ/เปลี่ยนล่าสุด), `order_template_changes` (ADDED/REMOVED/UPDATED) และ `material_order_sources` (แหล่งสั่งที่ Admin เลือกเมื่อวัตถุดิบอยู่หลาย Template)
+- Excel Power Query ใช้ 1 แถวต่อวัตถุดิบ: View MySQL `material_order_from` หรือ `GET /api/v1/material-order-from` พร้อม `X-API-Key` (`SALES_API_KEY`) คอลัมน์ `orderfrom` คือค่าที่เลือก (`SELECTED`) หรือ Template เดียวที่มี (`SINGLE`) และเป็น null เมื่ออยู่หลาย Template แต่ยังไม่เลือก (`UNRESOLVED`) พร้อม `orderfrom_options` ถ้าเลือกไว้แล้ว Template นั้นตัดรายการออก จะกลับเป็น `SINGLE`/`UNRESOLVED` เวลาทั้งหมดเป็น UTC
+- API (Admin): `GET /api/v1/order-templates`, `GET /api/v1/order-templates/changes?limit=`, `GET /api/v1/order-templates/lookup?code=` (ชื่อ/หน่วยจาก Template ที่มีอยู่ หรือหน่วยฐานใน Ingredient master), `POST /api/v1/order-templates/supplier` พร้อม `{"items": [{"material_code", "material_name", "material_unit", "note"}]}` (สูงสุด 200 แถว), `DELETE /api/v1/order-templates/supplier/{code}`, `PUT /api/v1/order-templates/sources/{code}` พร้อม `{"orderfrom"}` และ `DELETE /api/v1/order-templates/sources/{code}`
+
 ## งานที่ยังไม่อยู่ในขอบเขตนี้
 
 - ตารางผูกสูตรเมนูกับรหัสสินค้า POS และราคาขายแบบมีวันที่มีผล สำหรับ Food Cost % อัตโนมัติ

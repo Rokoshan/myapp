@@ -1,0 +1,165 @@
+import os
+import tempfile
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+from app.api import app
+from app.portal_auth import save_user
+from app.repositories.order_template_repository import OrderTemplateRepository
+from app.services.order_templates import content_hash, diff_items, normalize_items
+
+
+def item(code, name="Name", unit="kg", document=12, line=1):
+    return {"material_code": code, "material_name": name, "material_unit": unit,
+            "pos_document_id": document, "line_no": line}
+
+
+class OrderTemplateServiceTests(unittest.TestCase):
+    def test_normalize_trims_and_skips_blank_and_duplicate_codes(self):
+        rows = [item(" A1 ", "  Rice   Bag "), item(""), item("A1", "Other"), item("B2", "", " ")]
+        self.assertEqual(normalize_items(rows), [
+            {**item("A1", "Rice Bag"), "line_no": 1},
+            {**item("B2", None, None)},
+        ])
+
+    def test_hash_ignores_order_and_line_numbers(self):
+        first = normalize_items([item("A", line=1), item("B", line=2)])
+        second = normalize_items([item("B", line=1), item("A", line=7)])
+        self.assertEqual(content_hash(first), content_hash(second))
+        self.assertNotEqual(content_hash(first), content_hash(normalize_items([item("A", unit="g"), item("B")])))
+
+    def test_diff_reports_added_removed_and_updated(self):
+        old = [item("A"), item("B"), item("C", line=3)]
+        new = [item("A", line=5), item("B", unit="g"), item("D")]
+        diff = diff_items(old, new)
+        self.assertEqual([i["material_code"] for i in diff["added"]], ["D"])
+        self.assertEqual([i["material_code"] for i in diff["removed"]], ["C"])
+        self.assertEqual([(a["material_unit"], b["material_unit"]) for a, b in diff["updated"]], [("kg", "g")])
+
+
+class OrderTemplateRepositoryTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = OrderTemplateRepository(MagicMock())
+        self.repo.ensure_tables = MagicMock()
+        self.repo.transaction = lambda: nullcontext()
+        self.repo._execute = MagicMock(return_value=(0, 1))
+
+    def test_refuses_empty_template(self):
+        with self.assertRaises(ValueError):
+            self.repo.sync_template("ck", [item("")])
+        self.repo._execute.assert_not_called()
+
+    def test_unchanged_template_only_updates_checked_at(self):
+        rows = [item("A")]
+        self.repo._one = MagicMock(return_value={"content_hash": content_hash(normalize_items(rows))})
+        self.repo._all = MagicMock()
+        result = self.repo.sync_template("ck", rows)
+        self.assertFalse(result["changed"])
+        self.repo._all.assert_not_called()
+        self.assertEqual(self.repo._execute.call_count, 1)
+        self.assertIn("checked_at", self.repo._execute.call_args.args[0])
+
+    def test_changed_template_applies_diff_and_logs(self):
+        self.repo._one = MagicMock(return_value={"content_hash": "old"})
+        self.repo._all = MagicMock(return_value=[item("A"), item("B")])
+        result = self.repo.sync_template("store", [item("A", unit="g"), item("C")])
+        self.assertEqual((result["added"], result["removed"], result["updated"]), (1, 1, 1))
+        statements = [call.args[0] for call in self.repo._execute.call_args_list]
+        self.assertEqual(sum(s.startswith("DELETE FROM order_template_items") for s in statements), 1)
+        logged = [call.args[1][2] for call in self.repo._execute.call_args_list
+                  if call.args[0].startswith("INSERT INTO order_template_changes")]
+        self.assertEqual(sorted(logged), ["ADDED", "REMOVED", "UPDATED"])
+        self.assertTrue(statements[-1].startswith("INSERT INTO order_template_sync"))
+
+
+class OrderTemplateApiTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        environment = patch.dict(os.environ, {"PORTAL_AUTH_DB": str(Path(folder.name) / "auth.sqlite3"),
+                                              "PORTAL_COOKIE_SECURE": "false"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.password = "test-password-only-123"
+        save_user("admin", self.password, True, [])
+        save_user("viewer", self.password, False, ["food_cost.view", "recipes.view"])
+        self.repo = MagicMock()
+        self.ingredients = MagicMock()
+        for target, value in (("open_connection", MagicMock()), ("OrderTemplateRepository", lambda _: self.repo),
+                              ("_ingredients", lambda: self.ingredients)):
+            patcher = patch(f"app.order_template_api.{target}", value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+    def login(self, username):
+        response = self.client.post("/api/v1/auth/login", json={"username": username, "password": self.password},
+                                    headers={"X-Portal-Request": "1"})
+        self.assertEqual(response.status_code, 200, response.text)
+        return {"X-Portal-Request": "1", "X-CSRF-Token": response.json()["csrf_token"]}
+
+    def test_admin_only(self):
+        headers = self.login("viewer")
+        self.assertEqual(self.client.get("/api/v1/order-templates").status_code, 403)
+        response = self.client.post("/api/v1/order-templates/supplier", headers=headers,
+                                    json={"items": [{"material_code": "A"}]})
+        self.assertEqual(response.status_code, 403)
+        self.repo.save_supplier_items.assert_not_called()
+
+    def test_supplier_bulk_save_rejects_duplicates_and_saves_all(self):
+        headers = self.login("admin")
+        response = self.client.post("/api/v1/order-templates/supplier", headers=headers,
+                                    json={"items": [{"material_code": "A"}, {"material_code": " A "}]})
+        self.assertEqual(response.status_code, 422)
+        self.repo.save_supplier_items.return_value = {"added": 2, "updated": 0}
+        response = self.client.post("/api/v1/order-templates/supplier", headers=headers, json={"items": [
+            {"material_code": " A ", "material_name": "Milk", "material_unit": "L"}, {"material_code": "B"}]})
+        self.assertEqual(response.status_code, 200, response.text)
+        items, username = self.repo.save_supplier_items.call_args.args
+        self.assertEqual(items, [
+            {"material_code": "A", "material_name": "Milk", "material_unit": "L", "note": None},
+            {"material_code": "B", "material_name": None, "material_unit": None, "note": None}])
+        self.assertEqual(username, "admin")
+
+    def test_source_must_be_a_template_of_the_material(self):
+        headers = self.login("admin")
+        self.assertEqual(self.client.put("/api/v1/order-templates/sources/A", headers=headers,
+                                         json={"orderfrom": "other"}).status_code, 422)
+        self.repo.set_source.return_value = False
+        self.assertEqual(self.client.put("/api/v1/order-templates/sources/A", headers=headers,
+                                         json={"orderfrom": "ck"}).status_code, 422)
+        self.repo.set_source.return_value = True
+        response = self.client.put("/api/v1/order-templates/sources/A", headers=headers, json={"orderfrom": "market"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.repo.set_source.assert_called_with("A", "market", "admin")
+
+    def test_lookup_falls_back_to_ingredient_master_base_unit_name(self):
+        self.login("admin")
+        self.repo.known_material.return_value = None
+        self.ingredients.find_ingredients.return_value = {"A": {
+            "code": "A", "name": "Milk", "baseUnit": "ml", "units": [{"code": "ml", "name": "มิลลิลิตร"}]}}
+        response = self.client.get("/api/v1/order-templates/lookup", params={"code": " A "})
+        self.assertEqual(response.json(), {"material_name": "Milk", "material_unit": "มิลลิลิตร"})
+        self.repo.known_material.return_value = {"material_name": "Milk POS", "material_unit": "ขวด"}
+        response = self.client.get("/api/v1/order-templates/lookup", params={"code": "A"})
+        self.assertEqual(response.json(), {"material_name": "Milk POS", "material_unit": "ขวด"})
+
+    def test_power_query_endpoint_requires_sales_api_key(self):
+        repo = MagicMock()
+        repo.materials.return_value = [{"material_code": "A", "orderfrom": "ck", "selected_at": None}]
+        with patch.dict(os.environ, {"SALES_API_KEY": "sales-key"}), \
+                patch("app.repositories.recipe_repository.open_connection", MagicMock()), \
+                patch("app.repositories.order_template_repository.OrderTemplateRepository", lambda _: repo):
+            self.assertEqual(self.client.get("/api/v1/material-order-from").status_code, 401)
+            response = self.client.get("/api/v1/material-order-from", headers={"X-API-Key": "sales-key"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), [{"material_code": "A", "orderfrom": "ck", "selected_at": None}])
+
+
+if __name__ == "__main__":
+    unittest.main()

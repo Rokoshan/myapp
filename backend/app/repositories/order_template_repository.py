@@ -1,0 +1,237 @@
+"""MySQL access for order templates: which template (orderfrom) each material is ordered from."""
+
+from app.repositories.recipe_repository import RecipeRepository
+from app.services.order_templates import (
+    COMPARED, ORDERFROMS, POS_ORDERFROMS, SUPPLIER, content_hash, diff_items, normalize_items,
+)
+
+SYNC_USER = "pos-sync"
+_ORDER = "FIELD(orderfrom, " + ", ".join(f"'{name}'" for name in ORDERFROMS) + ")"
+
+
+def _first(column: str) -> str:
+    return f"SUBSTRING_INDEX(GROUP_CONCAT({column} ORDER BY {_ORDER} SEPARATOR '\\n'), '\\n', 1)"
+
+
+# One row per material. orderfrom is the admin's selection while that template still has the material,
+# else the only template that has it, else NULL (UNRESOLVED: several templates and no valid selection).
+MATERIAL_ORDER_FROM_SQL = (
+    "SELECT g.material_code,"
+    " COALESCE(c.material_name, g.material_name) AS material_name,"
+    " COALESCE(c.material_unit, g.material_unit) AS material_unit,"
+    " CASE WHEN c.orderfrom IS NOT NULL THEN c.orderfrom WHEN g.orderfrom_count = 1 THEN g.orderfrom_options"
+    " END AS orderfrom,"
+    " CASE WHEN c.orderfrom IS NOT NULL THEN 'SELECTED' WHEN g.orderfrom_count = 1 THEN 'SINGLE'"
+    " ELSE 'UNRESOLVED' END AS orderfrom_status,"
+    " g.orderfrom_count, g.orderfrom_options,"
+    " s.orderfrom AS selected_orderfrom, s.updated_by AS selected_by, s.updated_at AS selected_at"
+    " FROM (SELECT material_code,"
+    f" {_first('material_name')} AS material_name, {_first('material_unit')} AS material_unit,"
+    " COUNT(*) AS orderfrom_count,"
+    f" GROUP_CONCAT(orderfrom ORDER BY {_ORDER} SEPARATOR ',') AS orderfrom_options"
+    " FROM order_template_items GROUP BY material_code) g"
+    " LEFT JOIN material_order_sources s ON s.material_code = g.material_code"
+    " LEFT JOIN order_template_items c ON c.material_code = s.material_code AND c.orderfrom = s.orderfrom"
+)
+
+CREATE_TABLES = (
+    "CREATE TABLE IF NOT EXISTS order_template_items ("
+    " orderfrom VARCHAR(20) NOT NULL,"
+    " material_code VARCHAR(100) NOT NULL,"
+    " material_name VARCHAR(255) NULL,"
+    " material_unit VARCHAR(50) NULL,"
+    " source VARCHAR(10) NOT NULL,"
+    " pos_document_id INT NULL,"
+    " line_no SMALLINT UNSIGNED NULL,"
+    " note VARCHAR(500) NULL,"
+    " first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+    " updated_by VARCHAR(64) NULL,"
+    " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+    " PRIMARY KEY (orderfrom, material_code),"
+    " KEY idx_order_template_items_material (material_code)"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    "CREATE TABLE IF NOT EXISTS order_template_sync ("
+    " orderfrom VARCHAR(20) NOT NULL PRIMARY KEY,"
+    " content_hash CHAR(64) NOT NULL,"
+    " item_count INT NOT NULL,"
+    " checked_at DATETIME NOT NULL,"
+    " changed_at DATETIME NOT NULL"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    "CREATE TABLE IF NOT EXISTS order_template_changes ("
+    " id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,"
+    " orderfrom VARCHAR(20) NOT NULL,"
+    " material_code VARCHAR(100) NOT NULL,"
+    " change_type VARCHAR(10) NOT NULL,"
+    " old_name VARCHAR(255) NULL,"
+    " new_name VARCHAR(255) NULL,"
+    " old_unit VARCHAR(50) NULL,"
+    " new_unit VARCHAR(50) NULL,"
+    " changed_by VARCHAR(64) NULL,"
+    " changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+    " KEY idx_order_template_changes_at (changed_at),"
+    " KEY idx_order_template_changes_material (material_code)"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    "CREATE TABLE IF NOT EXISTS material_order_sources ("
+    " material_code VARCHAR(100) NOT NULL PRIMARY KEY,"
+    " orderfrom VARCHAR(20) NOT NULL,"
+    " updated_by VARCHAR(64) NULL,"
+    " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+)
+CREATE_VIEW = "CREATE OR REPLACE VIEW material_order_from AS " + MATERIAL_ORDER_FROM_SQL
+ITEM_COLUMNS = "material_code, material_name, material_unit, pos_document_id, line_no"
+
+
+class OrderTemplateRepository(RecipeRepository):
+    _tables_ready = False
+
+    def ensure_tables(self) -> None:
+        if OrderTemplateRepository._tables_ready:
+            return
+        for statement in (*CREATE_TABLES, CREATE_VIEW):
+            self._execute(statement)
+        OrderTemplateRepository._tables_ready = True
+
+    # --- writes --------------------------------------------------------------------------------
+
+    def _log(self, orderfrom: str, change_type: str, old: dict | None, new: dict | None, username: str) -> None:
+        code = (new or old)["material_code"]
+        self._execute(
+            "INSERT INTO order_template_changes (orderfrom, material_code, change_type, old_name, new_name, "
+            "old_unit, new_unit, changed_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (orderfrom, code, change_type, old and old.get("material_name"), new and new.get("material_name"),
+             old and old.get("material_unit"), new and new.get("material_unit"), username))
+
+    def _upsert(self, orderfrom: str, item: dict, source: str, username: str) -> None:
+        self._execute(
+            "INSERT INTO order_template_items (orderfrom, material_code, material_name, material_unit, source, "
+            "pos_document_id, line_no, note, updated_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON DUPLICATE KEY UPDATE material_name = VALUES(material_name), material_unit = VALUES(material_unit), "
+            "source = VALUES(source), pos_document_id = VALUES(pos_document_id), line_no = VALUES(line_no), "
+            "note = VALUES(note), updated_by = VALUES(updated_by)",
+            (orderfrom, item["material_code"], item.get("material_name"), item.get("material_unit"), source,
+             item.get("pos_document_id"), item.get("line_no"), item.get("note"), username))
+
+    def sync_template(self, orderfrom: str, rows: list[dict], username: str = SYNC_USER) -> dict:
+        """Make a POS template's items equal `rows`; only checked_at is touched when nothing changed."""
+        if orderfrom not in POS_ORDERFROMS:
+            raise ValueError(f"Unknown POS template: {orderfrom}")
+        items = normalize_items(rows)
+        if not items:
+            raise ValueError(f"Template {orderfrom} has no items; refusing to clear it")
+        digest = content_hash(items)
+        result = {"orderfrom": orderfrom, "item_count": len(items), "changed": False,
+                  "added": 0, "removed": 0, "updated": 0}
+        self.ensure_tables()
+        with self.transaction():
+            state = self._one("SELECT content_hash FROM order_template_sync WHERE orderfrom = %s FOR UPDATE",
+                              (orderfrom,))
+            if state and state["content_hash"] == digest:
+                self._execute("UPDATE order_template_sync SET checked_at = CURRENT_TIMESTAMP WHERE orderfrom = %s",
+                              (orderfrom,))
+                return result
+            old = self._all(f"SELECT {ITEM_COLUMNS} FROM order_template_items WHERE orderfrom = %s FOR UPDATE",
+                            (orderfrom,))
+            diff = diff_items(old, items)
+            for item in diff["removed"]:
+                self._execute("DELETE FROM order_template_items WHERE orderfrom = %s AND material_code = %s",
+                              (orderfrom, item["material_code"]))
+                self._log(orderfrom, "REMOVED", item, None, username)
+            for item in items:
+                self._upsert(orderfrom, item, "POS", username)
+            for item in diff["added"]:
+                self._log(orderfrom, "ADDED", None, item, username)
+            for before, after in diff["updated"]:
+                self._log(orderfrom, "UPDATED", before, after, username)
+            self._execute(
+                "INSERT INTO order_template_sync (orderfrom, content_hash, item_count, checked_at, changed_at) "
+                "VALUES (%s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON DUPLICATE KEY UPDATE "
+                "content_hash = VALUES(content_hash), item_count = VALUES(item_count), "
+                "checked_at = VALUES(checked_at), changed_at = VALUES(changed_at)",
+                (orderfrom, digest, len(items)))
+        result.update(changed=True, **{key: len(value) for key, value in diff.items()})
+        return result
+
+    def save_supplier_items(self, items: list[dict], username: str) -> dict:
+        """Add or update manual supplier items (others are kept)."""
+        self.ensure_tables()
+        codes = [item["material_code"] for item in items]
+        with self.transaction():
+            placeholders = ", ".join(["%s"] * len(codes))
+            existing = {row["material_code"]: row for row in self._all(
+                f"SELECT {ITEM_COLUMNS}, note FROM order_template_items WHERE orderfrom = %s "
+                f"AND material_code IN ({placeholders}) FOR UPDATE", (SUPPLIER, *codes))}
+            added = updated = 0
+            for item in items:
+                before = existing.get(item["material_code"])
+                self._upsert(SUPPLIER, item, "MANUAL", username)
+                if before is None:
+                    added += 1
+                    self._log(SUPPLIER, "ADDED", None, item, username)
+                elif any(before.get(key) != item.get(key) for key in COMPARED):
+                    updated += 1
+                    self._log(SUPPLIER, "UPDATED", before, item, username)
+        return {"added": added, "updated": updated}
+
+    def delete_supplier_item(self, material_code: str, username: str) -> bool:
+        self.ensure_tables()
+        with self.transaction():
+            before = self._one(f"SELECT {ITEM_COLUMNS} FROM order_template_items WHERE orderfrom = %s "
+                               "AND material_code = %s FOR UPDATE", (SUPPLIER, material_code))
+            if before is None:
+                return False
+            self._execute("DELETE FROM order_template_items WHERE orderfrom = %s AND material_code = %s",
+                          (SUPPLIER, material_code))
+            self._log(SUPPLIER, "REMOVED", before, None, username)
+        return True
+
+    def set_source(self, material_code: str, orderfrom: str, username: str) -> bool:
+        """False when the material is not in that template."""
+        self.ensure_tables()
+        with self.transaction():
+            if not self._one("SELECT 1 AS found FROM order_template_items WHERE orderfrom = %s "
+                             "AND material_code = %s", (orderfrom, material_code)):
+                return False
+            self._execute(
+                "INSERT INTO material_order_sources (material_code, orderfrom, updated_by) VALUES (%s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE orderfrom = VALUES(orderfrom), updated_by = VALUES(updated_by), "
+                "updated_at = CURRENT_TIMESTAMP", (material_code, orderfrom, username))
+        return True
+
+    def clear_source(self, material_code: str) -> bool:
+        self.ensure_tables()
+        with self.transaction():
+            _, count = self._execute("DELETE FROM material_order_sources WHERE material_code = %s",
+                                     (material_code,))
+        return count > 0
+
+    # --- reads ---------------------------------------------------------------------------------
+
+    def list_items(self) -> list[dict]:
+        self.ensure_tables()
+        return self._all(
+            f"SELECT orderfrom, {ITEM_COLUMNS}, source, note, first_seen_at, updated_by, updated_at "
+            f"FROM order_template_items ORDER BY {_ORDER}, line_no IS NULL, line_no, material_code")
+
+    def sync_status(self) -> list[dict]:
+        self.ensure_tables()
+        return self._all("SELECT orderfrom, item_count, checked_at, changed_at FROM order_template_sync "
+                         f"ORDER BY {_ORDER}")
+
+    def materials(self) -> list[dict]:
+        """Same rows as the material_order_from view (used by Excel Power Query)."""
+        self.ensure_tables()
+        return self._all(f"SELECT * FROM ({MATERIAL_ORDER_FROM_SQL}) m ORDER BY material_code")
+
+    def list_changes(self, limit: int) -> list[dict]:
+        self.ensure_tables()
+        return self._all(
+            "SELECT id, orderfrom, material_code, change_type, old_name, new_name, old_unit, new_unit, "
+            "changed_by, changed_at FROM order_template_changes ORDER BY id DESC LIMIT %s", (limit,))
+
+    def known_material(self, material_code: str) -> dict | None:
+        """Name/unit of a code already in any template (POS templates first)."""
+        self.ensure_tables()
+        return self._one(
+            "SELECT material_name, material_unit FROM order_template_items WHERE material_code = %s "
+            f"ORDER BY {_ORDER} LIMIT 1", (material_code,))

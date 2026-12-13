@@ -27,6 +27,8 @@ Food cost (food_cost.view + scope): /api/v1/food-cost/central-kitchen and /branc
 Promotion set menus (read food_cost.view, write recipes.edit; scope.branch): /api/v1/set-menus; see app/set_menu_api.py.
 Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
 Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-branches; see app/weekly_orders_api.py.
+Order templates (portal admin): /api/v1/order-templates; see app/order_template_api.py.
+Power Query: /api/v1/material-order-from (X-API-Key) lists each material's orderfrom (ck/store/market/weekly/supplier).
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
 /api/v1/recipe-lookups; see app/recipe_api.py and docs/recipe-costing/README.md.
 """
@@ -65,6 +67,7 @@ from app.set_menu_api import router as set_menu_router
 from app.material_cost_api import router as material_cost_router
 from app.recipe_api import router as recipe_router
 from app.weekly_orders_api import router as weekly_orders_router
+from app.order_template_api import router as order_template_router
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.sales_repository import SalesRepository
 from app.services.recipe_service import RecipeError, recost_after_price_change
@@ -507,6 +510,7 @@ app.include_router(material_cost_router)
 app.include_router(food_cost_router)
 app.include_router(set_menu_router)
 app.include_router(weekly_orders_router)
+app.include_router(order_template_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 
 
@@ -530,6 +534,23 @@ def database_error(request: Request, exc: Exception):
 def branches(repository: Repository):
     """List the configured branches, ordered by branch key."""
     return repository.list_branches()
+
+
+@app.get("/api/v1/material-order-from", dependencies=[Depends(require_api_key)])
+def material_order_from(response: Response):
+    """One row per material: orderfrom (ck/store/market/weekly/supplier) chosen by admin or the only template.
+
+    orderfrom_status is SELECTED, SINGLE or UNRESOLVED (several templates, orderfrom null);
+    orderfrom_options lists every template containing the material. Times are UTC.
+    """
+    from app.repositories.order_template_repository import OrderTemplateRepository
+    from app.repositories.recipe_repository import open_connection
+
+    with open_connection() as connection:
+        rows = OrderTemplateRepository(connection).materials()
+    response.headers["Cache-Control"] = "no-store"
+    return [{**row, "selected_at": row["selected_at"].isoformat() if row["selected_at"] else None}
+            for row in rows]
 
 
 @app.get("/api/v1/bills", response_model=Page[Bill])

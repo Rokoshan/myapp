@@ -2258,3 +2258,96 @@ class POSScraper(BaseScraper):
         if failures:
             raise RuntimeError("Stock-only request failed:\n" + "\n".join(failures))
         return imported
+    
+    async def import_order_template(self, max_concurrency: int = 4) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        """Scrape the POS order templates.
+
+        Returns ({orderfrom: [{material_code, material_name, material_unit, pos_document_id, line_no}]},
+        {orderfrom: error}) so templates that loaded can be saved even if another one failed.
+        """
+        current_dt = datetime.now(ZoneInfo("Asia/Bangkok")).date()
+        
+        ORDER_TEMPLATE_MAPPING = {
+            'ck': {
+                'document_type_id': 17,
+                'normal': 12,
+                'beverage': 31
+            },
+            'store': {
+                'document_type_id': 17,
+                'document_id': 17
+            },
+            'market': {
+                'document_type_id': 39,
+                'document_id': 13
+            },
+            'weekly': {
+                'document_type_id': 1,
+                'document_id': 26
+            }
+        }
+        
+        template_url = "http://203.150.199.46/promiseinventory7/Inventory/DocumentTemplate.aspx?&Action=2&LangID=2&StaffID=23&StaffRoleID=2&InvenID=1&headHQOrBranch=0&DocumentTypeID={}&DocumentID={}&DocumentShopID=1"
+        
+        sem = asyncio.Semaphore(max_concurrency)
+        async def import_template(template_type, sem):
+            
+            async with sem:
+                mapping = ORDER_TEMPLATE_MAPPING.get(template_type)
+                if not mapping:
+                    raise ValueError(f"Invalid template type: {template_type}")
+
+                document_id_list = ([mapping[key] for key in ['normal', 'beverage']] if template_type == 'ck'
+                                    else [mapping['document_id']])
+                items = []
+                page = await self.context.new_page()
+                try:
+                    for document_id in document_id_list:
+                        await page.goto(template_url.format(mapping['document_type_id'], document_id))
+                        rows = await page.evaluate("""() => {
+                        const content = document.querySelector('div#responseText table tbody');
+                        if (!content) return null;
+                        
+                        const dataRows = Array.from(content.querySelectorAll('tr:not([id])')).map(row => {
+                            return Array.from(row.querySelectorAll('td'))
+                                .filter((cell, index) => [2, 3, 5].includes(index))
+                                .map(cell => cell.innerText.trim())
+                        });
+                        return dataRows;
+                    }""")
+                        if rows is None:
+                            raise RuntimeError(f"template table not found document_id={document_id}")
+                        # Cells 2, 3, 5 are material code, name and unit.
+                        start = len(items)
+                        items.extend(
+                            {'material_code': row[0], 'material_name': row[1], 'material_unit': row[2],
+                             'pos_document_id': document_id, 'line_no': start + index + 1}
+                            for index, row in enumerate(r for r in rows if len(r) >= 3 and r[0])
+                        )
+                finally:
+                    await page.close()
+                logger.info('Order template %s rows=%s documents=%s', template_type, len(items), document_id_list)
+                return items
+        
+        logger.info(
+            'Import Ordertemplate info from Synature date: %s',
+            current_dt.isoformat(),
+        )
+        
+        self.page = await self.login()
+        
+        template_types = list(ORDER_TEMPLATE_MAPPING.keys())
+        results = await asyncio.gather(
+            *(import_template(template_type, sem) for template_type in template_types),
+            return_exceptions=True,
+        )
+        
+        templates, failures = {}, {}
+        for template_type, result in zip(template_types, results):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, Exception):
+                failures[template_type] = f"{type(result).__name__}: {result}"
+            else:
+                templates[template_type] = result
+        return templates, failures

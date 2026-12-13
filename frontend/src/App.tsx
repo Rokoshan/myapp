@@ -8,6 +8,7 @@ import { UsersPage } from './features/admin/UsersPage'
 import { FoodCostPage } from './features/foodCost/FoodCostPage'
 import { IngredientAdminPage } from './features/ingredients/IngredientAdminPage'
 import { MaterialCostPage } from './features/materialCost/MaterialCostPage'
+import { OrderTemplatePage } from './features/orderTemplates/OrderTemplatePage'
 import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
 import { DisplayNamesPage } from './features/recipes/DisplayNamesPage'
 import { RecipeImportPage } from './features/recipes/RecipeImportPage'
@@ -60,6 +61,7 @@ const router = createBrowserRouter([
             { path: 'ingredients', element: <IngredientAdminPage /> },
             { path: 'users', element: <UsersPage /> },
             { path: 'weekly-orders/missing-branches', element: <WeeklyOrderMissingBranchesPage /> },
+            { path: 'order-templates', element: <OrderTemplatePage /> },
           ] },
           { path: '*', element: <NotFound /> },
         ] },
