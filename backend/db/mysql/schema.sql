@@ -209,6 +209,16 @@ CREATE TABLE IF NOT EXISTS set_menus (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Global branch Food Cost report exclusions; POS sales and stock remain unchanged.
+-- The Food Cost API also creates this table for existing installations.
+CREATE TABLE IF NOT EXISTS food_cost_exclusions (
+    product_code VARCHAR(100) NOT NULL PRIMARY KEY,
+    product_name VARCHAR(255) NULL,
+    note VARCHAR(500) NULL,
+    updated_by VARCHAR(64) NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS set_menu_items (
     set_code VARCHAR(100) NOT NULL,
     line_no SMALLINT UNSIGNED NOT NULL,
@@ -509,4 +519,32 @@ CREATE TABLE IF NOT EXISTS recipe_outbox (
             (status = 'COMPLETED' AND processed_at IS NOT NULL)
             OR (status <> 'COMPLETED' AND processed_at IS NULL)
         )
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS stock_only(
+    payment_type VARCHAR(50) NOT NULL,
+    product_group VARCHAR(50) NOT NULL,
+    product_dept VARCHAR(50) NOT NULL,
+    document_date DATE NOT NULL,
+    branch_key VARCHAR(2) NOT NULL,
+    line_no INT UNSIGNED NOT NULL,
+    product_code VARCHAR(10) NULL,
+    product_name VARCHAR(255) NOT NULL,
+    qty INT NOT NULL,
+    price DECIMAL(10,2) NOT NULL,
+    total_price DECIMAL(10,2) NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+        ON UPDATE CURRENT_TIMESTAMP(6),
+
+    PRIMARY KEY (branch_key, line_no, document_date),
+    KEY ix_stock_only_branch_date (branch_key, line_no, document_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS stock_only_import_status (
+    branch_key VARCHAR(2) NOT NULL,
+    document_date DATE NOT NULL,
+    row_count INT UNSIGNED NOT NULL DEFAULT 0,
+    completed_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (branch_key, document_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

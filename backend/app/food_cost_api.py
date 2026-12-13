@@ -25,7 +25,8 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from pydantic import BaseModel, StringConstraints
 
 from app.portal_auth import SCOPE_BRANCH, SCOPE_CK, require_permission
 from app.repositories.food_cost_repository import FoodCostRepository
@@ -47,6 +48,55 @@ def _authorize(request: Request, scope: str) -> None:
     user = require_permission(request, "food_cost.view")
     if scope not in user["permissions"]:
         raise HTTPException(403, "ไม่มีสิทธิ์เข้าถึงข้อมูลของ" + ("ครัวกลาง" if scope == SCOPE_CK else "สาขา"))
+
+
+ProductCode = Annotated[str, Path(min_length=1, max_length=100)]
+Text = Annotated[str, StringConstraints(strip_whitespace=True)]
+
+
+class ExclusionIn(BaseModel):
+    product_name: Annotated[Text, StringConstraints(max_length=255)] | None = None
+    note: Annotated[Text, StringConstraints(max_length=500)] | None = None
+
+
+def _authorize_exclusion_write(request: Request) -> dict:
+    _authorize(request, SCOPE_BRANCH)
+    return require_permission(request, "recipes.edit")
+
+
+def _product_code(value: str) -> str:
+    code = value.strip()
+    if not code:
+        raise HTTPException(422, "ต้องระบุรหัสสินค้า")
+    return code
+
+
+@router.get("/exclusions")
+def list_exclusions(request: Request, response: Response):
+    _authorize(request, SCOPE_BRANCH)
+    with open_connection() as connection:
+        items = FoodCostRepository(connection).list_exclusions()
+    response.headers["Cache-Control"] = "no-store"
+    return _json({"items": items})
+
+
+@router.put("/exclusions/{product_code}")
+def save_exclusion(request: Request, product_code: ProductCode, data: ExclusionIn):
+    user = _authorize_exclusion_write(request)
+    code = _product_code(product_code)
+    with open_connection() as connection:
+        FoodCostRepository(connection).save_exclusion(
+            code, data.product_name or None, data.note or None, user["username"])
+    return {"product_code": code}
+
+
+@router.delete("/exclusions/{product_code}", status_code=204)
+def delete_exclusion(request: Request, product_code: ProductCode):
+    _authorize_exclusion_write(request)
+    with open_connection() as connection:
+        if not FoodCostRepository(connection).delete_exclusion(_product_code(product_code)):
+            raise HTTPException(404, "ไม่พบรายการยกเว้น")
+    return Response(status_code=204)
 
 
 def _ingredients() -> IngredientRepository:
@@ -206,7 +256,7 @@ def _sold_components(linked: dict | None) -> list[dict]:
 
 
 def _branch_menus(products: list[dict], recipes: list[dict], sales: dict, set_menus: list[dict],
-                  linked_sets: dict, shop: str | None) -> dict:
+                  linked_sets: dict, shop: str | None, excluded_codes: set[str] | None = None) -> dict:
     """Menus with recipes (incl. set menus), BH material recipe rows and products sold without a recipe."""
     catalog = {str(p["product_code"]).strip(): p for p in products}
 
@@ -274,6 +324,12 @@ def _branch_menus(products: list[dict], recipes: list[dict], sales: dict, set_me
                 "components_sold": _sold_components(linked_sets.get(code))}
         (branch_materials if _material(item) else without_recipe).append(item)
     branch_materials.sort(key=lambda i: i["product_code"])
+    # Filter report rows only: excluded products may still be components of a sold set.
+    excluded_codes = {code.strip().casefold() for code in excluded_codes or set()}
+    with_recipe = [item for item in with_recipe if item["product_code"].strip().casefold() not in excluded_codes]
+    without_recipe = [item for item in without_recipe if item["product_code"].strip().casefold() not in excluded_codes]
+    material_rows = [item for item in material_rows if item["recipe_code"].strip().casefold() not in excluded_codes]
+    branch_materials = [item for item in branch_materials if item["product_code"].strip().casefold() not in excluded_codes]
     return {"with_recipe": with_recipe, "material_rows": material_rows, "without_recipe": without_recipe,
             "branch_materials": branch_materials}
 
@@ -314,8 +370,9 @@ def branch(
         sales = {row["product_code"]: row for row in repo.monthly_sales(*_month_range(year, month), shop)}
         set_menus = repo.list_sets(active_only=True)
         linked_sets = link_components(repo.set_component_rows(*_month_range(year, month), shop))
+        excluded_codes = {item["product_code"] for item in repo.list_exclusions()}
 
-    menus = _branch_menus(products, recipes, sales, set_menus, linked_sets, shop)
+    menus = _branch_menus(products, recipes, sales, set_menus, linked_sets, shop, excluded_codes)
     with_recipe = menus["with_recipe"]
     material_recipes = []
     if menus["material_rows"]:
@@ -355,6 +412,7 @@ def branch_compare(
         sales_rows = repo.monthly_sales_by_branch(start, end)
         set_menus = repo.list_sets(active_only=True)
         component_rows = repo.set_component_rows(start, end)
+        excluded_codes = {item["product_code"] for item in repo.list_exclusions()}
 
     sales_by_shop: dict = defaultdict(dict)
     total_sales: dict = {}
@@ -370,7 +428,7 @@ def branch_compare(
         components_by_shop[row["branch_key"]].append(row)
 
     def summarize(sales: dict, rows: list[dict], shop: str | None) -> dict:
-        menus = _branch_menus(products, recipes, sales, set_menus, link_components(rows), shop)
+        menus = _branch_menus(products, recipes, sales, set_menus, link_components(rows), shop, excluded_codes)
         return _summary(menus["with_recipe"])
 
     branches = [{"branch_key": s["branch_key"], "short_name": s["short_name"],

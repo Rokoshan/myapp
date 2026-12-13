@@ -1,6 +1,7 @@
 import unittest
+from datetime import date
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pandas as pd
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
@@ -10,6 +11,13 @@ from app.engines.pos_scraper import POSScraper, _parse_stockonly_rows
 
 class POSStockOnlyTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.clock = patch("app.engines.pos_scraper.datetime").start()
+        self.addCleanup(patch.stopall)
+        self.clock.now.return_value.date.return_value = date(2026, 12, 2)
+        self.repository = MagicMock()
+        self.repository.imported_dates.return_value = set()
+        self.repository.save_day.return_value = True
+        patch("app.engines.pos_scraper.StockOnlyRepository", return_value=self.repository).start()
         self.scraper = POSScraper()
         self.scraper.tran_repo = MagicMock()
         self.scraper.tran_repo.execute_custom_query.return_value = pd.DataFrame(
@@ -42,18 +50,20 @@ class POSStockOnlyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"2": [], "3": []})
         for page, branch in zip(pages, ["2", "3"]):
             page.locator("select#cboShopInfo").select_option.assert_awaited_once_with(branch)
-            date_box = page.locator("div#MonthYearDate_DateText")
+            date_box = page.locator("div#DailyDate_DateText")
             date_box.locator.assert_has_calls([
-                call('select[name="MonthYearDate_Month"]'),
-                call('select[name="MonthYearDate_Year"]'),
+                call('select[name="DocDaily_Day"]'),
+                call('select[name="DocDaily_Month"]'),
+                call('select[name="DocDaily_Year"]'),
             ])
-            date_box.locator.return_value.select_option.assert_has_awaits([call("12"), call("2026")])
+            date_box.locator.return_value.select_option.assert_has_awaits([call("1"), call("12"), call("2026")])
             page.locator("input#SubmitForm").dispatch_event.assert_awaited_once_with("click")
             self.assertEqual(page.wait_for_selector.await_args_list, [
                 call("span#MyTable", state="visible", timeout=150000),
                 call("span#startTable tbody", state="attached", timeout=30000),
             ])
             page.close.assert_awaited_once()
+        self.assertEqual(self.repository.save_day.call_count, 2)
 
     async def test_report_timeout_prevents_extraction(self):
         page = self.make_page()
@@ -63,6 +73,39 @@ class POSStockOnlyTests(unittest.IsolatedAsyncioTestCase):
             await self.scraper._extract_stockonly_data(page)
 
         page.evaluate.assert_not_awaited()
+
+    async def test_empty_report_is_logged_and_saved_without_retry(self):
+        self.scraper.tran_repo.execute_custom_query.return_value = pd.DataFrame({"branchkey": [10]})
+        page = self.make_page()
+        page.evaluate.return_value.append({
+            "color": [255, 255, 255], "colspan": 4,
+            "cells": ["", "0", "NaN", "0.00", "NaN", "0.00", "0.00", "NaN", ""],
+        })
+        self.scraper.context.new_page = AsyncMock(return_value=page)
+
+        with self.assertLogs("app.engines.pos_scraper", level="INFO") as captured:
+            result = await self.scraper.import_stockonly(2026, 12, 1, 3)
+
+        self.assertEqual(result, {"10": []})
+        self.repository.save_day.assert_called_once_with("10", date(2026, 12, 1), [])
+        self.scraper.context.new_page.assert_awaited_once()
+        self.assertTrue(any(
+            "ไม่มีข้อมูล" in message and "branch=10 date=2026-12-01" in message
+            for message in captured.output
+        ))
+        self.assertFalse(any("ERROR" in message for message in captured.output))
+
+    def test_nonzero_or_malformed_summary_is_not_marked_empty(self):
+        header = {"color": [80, 112, 147], "colspan": 1, "cells": ["header"]}
+        cells = ["", "0", "NaN", "0.00", "NaN", "0.00", "0.00", "NaN", ""]
+        for index, value in [(0, "unexpected error"), (1, "1"), (3, "214.00"), (6, "NaN")]:
+            with self.subTest(index=index):
+                modified = cells.copy()
+                modified[index] = value
+                with self.assertRaisesRegex(ValueError, "Invalid stock-only section headers"):
+                    _parse_stockonly_rows([
+                        header, {"color": [255, 255, 255], "colspan": 4, "cells": modified},
+                    ])
 
     async def test_retries_failed_branch_and_reports_exhausted_attempts(self):
         self.scraper.tran_repo.execute_custom_query.return_value = pd.DataFrame({"branchkey": [2, 3]})
@@ -124,6 +167,45 @@ class POSStockOnlyTests(unittest.IsolatedAsyncioTestCase):
             await self.scraper.import_stockonly(2026, 12, 1, 1)
         self.scraper.login.assert_not_awaited()
 
+    async def test_skips_existing_days_but_imports_missing_days(self):
+        self.clock.now.return_value.date.return_value = date(2026, 12, 4)
+        self.repository.imported_dates.side_effect = [
+            {date(2026, 12, 1), date(2026, 12, 3)},
+            {date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3)},
+        ]
+        self.scraper.context.new_page = AsyncMock(return_value=self.make_page())
+
+        await self.scraper.import_stockonly(2026, 12, 1, 1)
+
+        self.repository.save_day.assert_called_once_with("2", date(2026, 12, 2), [])
+        self.scraper.context.new_page.assert_awaited_once()
+
+    async def test_complete_or_future_month_does_not_login(self):
+        self.repository.imported_dates.return_value = {date(2026, 12, 1)}
+        self.assertEqual(await self.scraper.import_stockonly(2026, 12, 1, 1), {})
+        self.assertEqual(await self.scraper.import_stockonly(2027, 1, 1, 1), {})
+        self.scraper.login.assert_not_awaited()
+
+    async def test_previous_december_includes_last_day(self):
+        self.clock.now.return_value.date.return_value = date(2027, 1, 2)
+        self.scraper.tran_repo.execute_custom_query.return_value = pd.DataFrame({"branchkey": [2]})
+        self.repository.imported_dates.return_value = {date(2026, 12, day) for day in range(1, 31)}
+        self.scraper.context.new_page = AsyncMock(return_value=self.make_page())
+
+        await self.scraper.import_stockonly(2026, 12, 1, 1)
+
+        self.repository.save_day.assert_called_once_with("2", date(2026, 12, 31), [])
+
+    async def test_save_failure_is_retried_and_not_reported_as_success(self):
+        self.scraper.tran_repo.execute_custom_query.return_value = pd.DataFrame({"branchkey": [2]})
+        self.scraper.context.new_page = AsyncMock(side_effect=[self.make_page(), self.make_page()])
+        self.repository.save_day.side_effect = RuntimeError("database write failed")
+
+        with self.assertRaisesRegex(RuntimeError, "branch=2: database write failed"):
+            await self.scraper.import_stockonly(2026, 12, 1, 2)
+
+        self.assertEqual(self.repository.save_day.call_count, 2)
+
     async def test_report_rows_are_extracted_without_headers_totals_or_footers(self):
         async with async_playwright() as playwright:
             if not Path(playwright.chromium.executable_path).exists():
@@ -165,9 +247,18 @@ class POSStockOnlyTests(unittest.IsolatedAsyncioTestCase):
                     </table></span></span>
                 """)
                 result = await self.scraper._extract_stockonly_data(page)
+                await page.set_content("""
+                    <span id="MyTable"><span id="startTable"><table><tbody>
+                      <tr><td bgcolor="#507093">Product code</td></tr>
+                      <tr bgcolor="white"><td colspan="4"></td><td>0</td><td>NaN</td>
+                        <td>0.00</td><td>NaN</td><td>0.00</td><td>0.00</td><td>NaN</td><td></td></tr>
+                    </tbody></table></span></span>
+                """)
+                empty_result = await self.scraper._extract_stockonly_data(page)
             finally:
                 await browser.close()
 
+        self.assertEqual(empty_result, [])
         self.assertEqual(result, [
             {"payment_type": "Cash", "productgroup": "Food", "productdept": "Rice",
              "product_code": "P001", "product_name": "ข้าว", "unit_price": "1,200.00",

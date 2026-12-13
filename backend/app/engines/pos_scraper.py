@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from app.repositories.transaction_repository import TransactionRepository
 from app.repositories.weekly_orders_repository import EXCLUDED_REPORT_BRANCH
 from app.repositories.sales_import_status_repository import SalesImportStatusRepository
+from app.repositories.stockonly_repository import StockOnlyRepository
 from app.services.sales_completeness import (
     FINAL as FINAL_STATUS, SUSPECT as SUSPECT_STATUS, CompletenessRules, final_low_email, next_status, plan_sales_days,
 )
@@ -35,7 +36,7 @@ load_dotenv(env_path)
 
 import logging 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("app.engines.pos_scraper" if __name__ == "__main__" else __name__)
 
 # material_code -> material_unit that replaces the POS unit before document_transactions are saved.
 # Use for products whose unit is wrong at the source and cannot be fixed there: '<material_code>': '<unit>'.
@@ -77,6 +78,18 @@ def format_duration(delta) -> str:
 def _parse_stockonly_rows(rows: list[dict]) -> list[dict]:
     if not rows:
         raise ValueError("Stock-only report table has no header")
+
+    if len(rows) == 2:
+        summary = rows[1]
+        cells = summary["cells"]
+        if (
+            summary["color"] == [255, 255, 255]
+            and summary["colspan"] == 4
+            and len(cells) == 9
+            and not cells[0].strip()
+            and all(re.fullmatch(r"0+(?:\.0+)?", cells[i].strip()) for i in (1, 3, 5, 6))
+        ):
+            return []
 
     def is_section_header(row: dict) -> bool:
         return row["color"] == [80, 112, 147] and row["colspan"] == 12 and bool(row["cells"])
@@ -2146,10 +2159,19 @@ class POSScraper(BaseScraper):
         return _parse_stockonly_rows(rows)
 
     async def import_stockonly(self, year: int, month: int, max_concurrency: int, max_attempts: int):
-        """Return stock-only product rows keyed by branch, without saving them."""
-        date(year, month, 1)
+        """Import missing branch-days through yesterday in Bangkok time.
+
+        Existing stock_only rows and completed empty days are skipped. Past months
+        include every day; future months are ignored. Returns newly saved rows by branch.
+        Empty reports are logged at INFO (app.jobs.pos_stockonly_job writes logs/pos-stockonly.log).
+        """
+        start = date(year, month, 1)
         if max_concurrency < 1 or max_attempts < 1:
             raise ValueError("max_concurrency and max_attempts must be at least 1")
+        yesterday = datetime.now(ZoneInfo("Asia/Bangkok")).date() - timedelta(days=1)
+        end = min(date(year, month, calendar.monthrange(year, month)[1]), yesterday)
+        if start > end:
+            return {}
 
         run_id = uuid4().hex[:12]
         stock_only_url = 'http://203.150.199.46/promisesystem7/Reports/report_sale_stockonly.aspx?ID=520&Order=130&GroupID=8'
@@ -2160,12 +2182,24 @@ class POSScraper(BaseScraper):
         if branches.empty:
             raise RuntimeError("No branches found for stock-only import")
         branchkeys = [str(branchkey).strip() for branchkey in branches['branchkey']]
+        repository = StockOnlyRepository()
+        await asyncio.to_thread(repository.ensure_table)
+        pending = []
+        for branchkey in branchkeys:
+            existing = await asyncio.to_thread(repository.imported_dates, branchkey, start, end)
+            pending.extend(
+                (branchkey, start + timedelta(days=offset))
+                for offset in range((end - start).days + 1)
+                if start + timedelta(days=offset) not in existing
+            )
+        if not pending:
+            return {}
         
         sem = asyncio.Semaphore(max_concurrency)
         self.page = await self.login()
         
-        async def stockonly_import(branchkey: str):
-            logger.info("Importing stock-only for branch %s", branchkey)
+        async def stockonly_import(branchkey: str, report_date: date):
+            logger.info("Importing stock-only branch=%s date=%s", branchkey, report_date)
 
             async with sem:
                 for attempt in range(1, max_attempts + 1):
@@ -2173,19 +2207,34 @@ class POSScraper(BaseScraper):
                     try:
                         page = await self.context.new_page()
                         await page.goto(stock_only_url, timeout=60000)
-                        await page.locator('input#optViewByMonth').click()
-                        monthyear_box = page.locator('div#MonthYearDate_DateText')
-                        await monthyear_box.locator('select[name="MonthYearDate_Month"]').select_option(str(month))
-                        await monthyear_box.locator('select[name="MonthYearDate_Year"]').select_option(str(year))
+                        await page.locator('input#optViewByDate').click()
+                        monthyear_box = page.locator('div#DailyDate_DateText')
+                        await monthyear_box.locator('select[name="DocDaily_Day"]').select_option(str(report_date.day))
+                        await monthyear_box.locator('select[name="DocDaily_Month"]').select_option(str(report_date.month))
+                        await monthyear_box.locator('select[name="DocDaily_Year"]').select_option(str(report_date.year))
+
                         await page.locator('select#cboShopInfo').select_option(branchkey)
                         await page.locator('input#SubmitForm').dispatch_event("click")
                         await page.wait_for_load_state("networkidle")
 
-                        return await self._extract_stockonly_data(page)
+                        payload = await self._extract_stockonly_data(page)
+                        saved = await asyncio.to_thread(repository.save_day, branchkey, report_date, payload)
+                        if not payload:
+                            logger.info(
+                                "Stock-only ไม่มีข้อมูล run_id=%s branch=%s date=%s rows=0 saved=%s",
+                                run_id, branchkey, report_date.isoformat(), saved,
+                            )
+                            return []
+                        logger.info(
+                            "Stock-only day completed branch=%s date=%s rows=%d saved=%s",
+                            branchkey, report_date, len(payload), saved,
+                        )
+                        return payload if saved else []
+
                     except Exception:
                         logger.exception(
-                            "Stock-only request failed run_id=%s branch=%s attempt=%d/%d",
-                            run_id, branchkey, attempt, max_attempts,
+                            "Stock-only request failed run_id=%s branch=%s date=%s attempt=%d/%d",
+                            run_id, branchkey, report_date, attempt, max_attempts,
                         )
                         if attempt == max_attempts:
                             raise
@@ -2194,33 +2243,18 @@ class POSScraper(BaseScraper):
                             await page.close()
 
         results = await asyncio.gather(
-            *(stockonly_import(branchkey) for branchkey in branchkeys),
+            *(stockonly_import(branchkey, report_date) for branchkey, report_date in pending),
             return_exceptions=True,
         )
-        for result in results:
+        failures = []
+        imported = {}
+        for (branchkey, report_date), result in zip(pending, results):
             if isinstance(result, asyncio.CancelledError):
                 raise result
-        failures = [
-            f"branch={branchkey}: {result}"
-            for branchkey, result in zip(branchkeys, results)
-            if isinstance(result, Exception)
-        ]
+            if isinstance(result, Exception):
+                failures.append(f"branch={branchkey}: {result} date={report_date}")
+            else:
+                imported.setdefault(branchkey, []).extend(result)
         if failures:
             raise RuntimeError("Stock-only request failed:\n" + "\n".join(failures))
-        return dict(zip(branchkeys, results))
-
-if __name__ == "__main__":
-    import asyncio
-
-    async def main():
-        import json
-
-        scraper = POSScraper(headless=False)
-        try:
-            results = await scraper.import_stockonly(year=2026, month=12, max_concurrency=5, max_attempts=3)
-            # print(json.dumps(results, ensure_ascii=False, indent=2))
-            print(results)
-        finally:
-            await scraper.close()
-
-    asyncio.run(main())
+        return imported

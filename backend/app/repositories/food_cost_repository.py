@@ -1,4 +1,4 @@
-"""Read-only MySQL queries for the Food Cost page (recipe costings, product snapshots, sales, set menus)."""
+"""MySQL queries and product exclusions for the Food Cost page."""
 
 import json
 from datetime import date
@@ -8,6 +8,36 @@ from app.repositories.set_menu_repository import COMPONENT_NAME_SQL, SetMenuRepo
 
 
 class FoodCostRepository(SetMenuRepository):
+    def _ensure_exclusions(self) -> None:
+        self._execute(
+            "CREATE TABLE IF NOT EXISTS food_cost_exclusions ("
+            "product_code VARCHAR(100) NOT NULL PRIMARY KEY, product_name VARCHAR(255) NULL, "
+            "note VARCHAR(500) NULL, updated_by VARCHAR(64) NULL, "
+            "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+
+    def list_exclusions(self) -> list[dict]:
+        self._ensure_exclusions()
+        return self._all(
+            "SELECT product_code, product_name, note, updated_by, updated_at "
+            "FROM food_cost_exclusions ORDER BY product_code")
+
+    def save_exclusion(self, product_code: str, product_name: str | None, note: str | None,
+                       username: str) -> None:
+        self._ensure_exclusions()
+        with self.transaction():
+            self._execute(
+                "INSERT INTO food_cost_exclusions (product_code, product_name, note, updated_by) "
+                "VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE product_name = VALUES(product_name), "
+                "note = VALUES(note), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP",
+                (product_code, product_name, note, username))
+
+    def delete_exclusion(self, product_code: str) -> bool:
+        self._ensure_exclusions()
+        with self.transaction():
+            _, count = self._execute("DELETE FROM food_cost_exclusions WHERE product_code = %s", (product_code,))
+        return count > 0
+
     def recipe_costs(self, recipe_type: str, today: date) -> list[dict]:
         """Active recipes of a type with the version effective today and its latest stored costing
         (cost branch = the recipe's own branch scope) dated on or before today."""

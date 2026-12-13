@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Alert, Badge, Card, Collapse, DatePicker, Empty, Flex, Input, Radio, Skeleton, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, Badge, Button, Card, Collapse, DatePicker, Empty, Flex, Input, Radio, Skeleton, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import { useMemo, useState } from 'react'
@@ -10,6 +10,7 @@ import { usePermission, useRecipeScopes } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { ScopeToggle } from '../../components/ScopeToggle'
 import { formatDate, formatDateTime, formatMoney, formatQuantity } from '../../lib/format'
+import { ExclusionsModal } from './ExclusionsModal'
 
 interface RecipeCost {
   recipe_id: number
@@ -266,8 +267,9 @@ function AverageLabel({ cost }: { cost: AverageCost }) {
   )
 }
 
-function GroupCollapse({ groups, columns, showAverage = false }: {
+function GroupCollapse({ groups, columns, showAverage = false, onExclude }: {
   groups: Group[]; columns: (totals: Totals) => ColumnsType<MenuItem>; showAverage?: boolean
+  onExclude?: (item: MenuItem) => void
 }) {
   return (
     <Collapse items={groups.map((group) => ({
@@ -281,7 +283,12 @@ function GroupCollapse({ groups, columns, showAverage = false }: {
           extra: showAverage ? <AverageLabel cost={department} /> : undefined,
           children: (
             <Table<MenuItem> size="small" rowKey="product_code" dataSource={department.items}
-              columns={columns(totalsOf(department.items))} expandable={componentsExpandable}
+              columns={[...columns(totalsOf(department.items)), ...(onExclude ? [{
+                title: 'จัดการ', key: 'exclude', width: 160,
+                render: (_: unknown, row: MenuItem) => (
+                  <Button size="small" onClick={() => onExclude(row)}>ยกเว้นจาก Food Cost</Button>
+                ),
+              }] : [])]} expandable={componentsExpandable}
               pagination={false} scroll={{ x: 1100 }} />
           ),
         }))} />
@@ -359,6 +366,11 @@ function BranchCompareCollapse({ month }: { month: dayjs.Dayjs | null }) {
 }
 
 function BranchCost() {
+  const canEdit = usePermission('recipes.edit')
+  const [exclusion, setExclusion] = useState<{ product_code?: string; product_name?: string | null } | null>(null)
+  const exclude = canEdit ? (item: MenuItem) => setExclusion({
+    product_code: item.product_code, product_name: item.product_name ?? item.recipe_name,
+  }) : undefined
   const [month, setMonth] = useState<dayjs.Dayjs | null>(null)
   const [menuView, setMenuView] = useState<UnrecipedView>('products')
   const [shop, setShop] = useState<string>()
@@ -397,6 +409,10 @@ function BranchCost() {
           title="ยังไม่มีข้อมูล product_monthly_snapshots" />}
       </Card>
       <ErrorAlert error={query.error} />
+      <Flex justify="flex-end">
+        <Button onClick={() => setExclusion({})}>จัดการรายการยกเว้น Food Cost</Button>
+      </Flex>
+      {exclusion && <ExclusionsModal initialValues={exclusion} canEdit={canEdit} onClose={() => setExclusion(null)} />}
       <Card title="เมนูที่มีสูตร (แยกตามหมวดหมู่)" loading={query.isLoading && !data} extra={
         <Space wrap>
         <Link to="/set-menus">จัดการ Set Menu</Link>
@@ -417,7 +433,7 @@ function BranchCost() {
             {menuQuery.isFetching ? <Skeleton active /> : <ErrorAlert error={menuQuery.error} />}
             {!menuQuery.isFetching && (menus?.groups.length ? (
               <>
-                <GroupCollapse groups={menus.groups} columns={menuColumns} showAverage />
+                <GroupCollapse groups={menus.groups} columns={menuColumns} showAverage onExclude={exclude} />
                 <Flex justify="flex-end" align="center" gap={8} wrap style={{ paddingRight: 16 }}>
                   <b>ต้นทุนเฉลี่ยรวมทุกหมวด{selectedShop ? ` · สาขา ${selectedShop.short_name}` : ''}</b>
                   {percentTag(menus.average_food_cost_percent)}
@@ -448,7 +464,7 @@ function BranchCost() {
             { value: 'materials', label: `วัตถุดิบสาขา (${data?.branch_materials.length ?? 0})` },
           ]} />}>
         {unrecipedView === 'products' ? (
-          data?.without_recipe.length ? <GroupCollapse groups={data.without_recipe} columns={unrecipedColumns} />
+          data?.without_recipe.length ? <GroupCollapse groups={data.without_recipe} columns={unrecipedColumns} onExclude={exclude} />
             : <Empty description="ทุกเมนูที่ขายมีสูตรแล้ว" />
         ) : (
           <>
