@@ -22,15 +22,23 @@ class FoodCostRepository(SetMenuRepository):
             "SELECT product_code, product_name, note, updated_by, updated_at "
             "FROM food_cost_exclusions ORDER BY product_code")
 
-    def save_exclusion(self, product_code: str, product_name: str | None, note: str | None,
-                       username: str) -> None:
+    def save_exclusions(self, items: list[dict], username: str) -> None:
+        """Insert or update every item; all or nothing."""
         self._ensure_exclusions()
         with self.transaction():
-            self._execute(
-                "INSERT INTO food_cost_exclusions (product_code, product_name, note, updated_by) "
-                "VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE product_name = VALUES(product_name), "
-                "note = VALUES(note), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP",
-                (product_code, product_name, note, username))
+            for item in items:
+                self._execute(
+                    "INSERT INTO food_cost_exclusions (product_code, product_name, note, updated_by) "
+                    "VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE product_name = VALUES(product_name), "
+                    "note = VALUES(note), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP",
+                    (item["product_code"], item["product_name"], item["note"], username))
+
+    def sold_product_name(self, product_code: str) -> str | None:
+        """A product name recorded on POS bills for the code (set components ending with ** are skipped)."""
+        row = self._one(
+            "SELECT product_name FROM sales_bill_product WHERE product_code = %s "
+            f"AND NOT {COMPONENT_NAME_SQL.format(column='product_name')} LIMIT 1", (product_code,))
+        return row["product_name"].strip() if row and row["product_name"] else None
 
     def delete_exclusion(self, product_code: str) -> bool:
         self._ensure_exclusions()

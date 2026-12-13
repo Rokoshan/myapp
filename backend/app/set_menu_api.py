@@ -7,6 +7,8 @@ GET /api/v1/set-menus/detected?year=&month=: sets found on the month's bills (ro
     whose name ends with **) with the components customers actually received; helps define new sets.
 PUT /api/v1/set-menus/{set_code}: create or replace a set (lines sharing choice_group = pick one of them).
 DELETE /api/v1/set-menus/{set_code}
+GET /api/v1/set-menus/not-sets: detected codes marked "not a set" (admin only to change):
+PUT/DELETE /api/v1/set-menus/not-sets/{product_code}. Food Cost then reports them as ordinary menus.
 """
 
 from decimal import Decimal
@@ -39,6 +41,10 @@ class SetMenuIn(BaseModel):
     note: Annotated[Text, StringConstraints(max_length=500)] | None = None
     is_active: bool = True
     items: list[SetMenuLine] = Field(min_length=1, max_length=100)
+
+
+class NotSetIn(BaseModel):
+    product_name: Annotated[Text, StringConstraints(max_length=255)] | None = None
 
 
 def _authorize_write(request: Request) -> dict:
@@ -109,6 +115,7 @@ def detected_set_menus(
             year, month = latest["year"], latest["month"]
         linked = link_components(repo.set_component_rows(*_month_range(year, month)))
         defined = {s["set_code"] for s in repo.list_sets()}
+        not_sets = {row["product_code"] for row in repo.list_not_sets()}
         costs = recipe_cost_map(repo.recipe_costs("BRANCH", today))
     items = []
     for code, entry in linked.items():
@@ -121,10 +128,41 @@ def detected_set_menus(
             component["extra_price"] = prices.get(component["product_code"])
             del component["priced_quantity"]
         items.append({"set_code": code, "set_name": entry["set_name"], "defined": code in defined,
+                      "not_set": code in not_sets and code not in defined,
                       "set_quantity": quantity, "component_amount": entry["amount"], "components": components})
-    items.sort(key=lambda i: (i["defined"], -i["set_quantity"], i["set_code"]))
+    items.sort(key=lambda i: (i["not_set"], i["defined"], -i["set_quantity"], i["set_code"]))
     response.headers["Cache-Control"] = "no-store"
     return _json({"year": year, "month": month, "months": months, "items": items})
+
+
+@router.get("/not-sets")
+def list_not_sets(request: Request, response: Response):
+    """Detected sets an admin marked as not a set (Food Cost treats them as ordinary menus)."""
+    _authorize(request, SCOPE_BRANCH)
+    with open_connection() as connection:
+        items = FoodCostRepository(connection).list_not_sets()
+    response.headers["Cache-Control"] = "no-store"
+    return _json({"items": items})
+
+
+@router.put("/not-sets/{product_code}")
+def mark_not_set(request: Request, product_code: SetCode, data: NotSetIn):
+    user = require_permission(request, admin=True)
+    product_code = product_code.strip()
+    with open_connection() as connection:
+        if not FoodCostRepository(connection).mark_not_set(product_code, data.product_name or None,
+                                                           user["username"]):
+            raise HTTPException(409, "รหัสนี้ถูกกำหนดเป็น Set Menu แล้ว · ลบ Set ก่อนจึงจะระบุว่าไม่ใช่ Set ได้")
+    return {"product_code": product_code}
+
+
+@router.delete("/not-sets/{product_code}", status_code=204)
+def unmark_not_set(request: Request, product_code: SetCode):
+    require_permission(request, admin=True)
+    with open_connection() as connection:
+        if not FoodCostRepository(connection).unmark_not_set(product_code.strip()):
+            raise HTTPException(404, "ไม่พบรายการ")
+    return Response(status_code=204)
 
 
 @router.put("/{set_code}")

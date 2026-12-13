@@ -5,13 +5,13 @@ import {
 } from 'antd'
 import dayjs from 'dayjs'
 import { useMemo, useState } from 'react'
-import { usePermission, useRecipeScopes } from '../../auth/sessionStore'
+import { usePermission, useRecipeScopes, useUser } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { errorMessage } from '../../lib/errors'
 import { formatDateTime, formatMoney, formatQuantity } from '../../lib/format'
 import {
-  type DetectedSet, type SetMenu, type SetMenuLine, useDeleteSetMenu, useDetectedSetMenus, useSaveSetMenu,
-  useSetMenus,
+  type DetectedSet, type NotSet, type SetMenu, type SetMenuLine, useDeleteSetMenu, useDetectedSetMenus,
+  useMarkNotSet, useNotSets, useSaveSetMenu, useSetMenus, useUnmarkNotSet,
 } from './api'
 
 interface FormValues {
@@ -152,12 +152,18 @@ function SetMenuModal({ editing, codeOptions, onClose }: {
 export function SetMenuPage() {
   const { message } = App.useApp()
   const canEdit = usePermission('recipes.edit')
+  const isAdmin = useUser()?.admin ?? false
   const hasBranch = useRecipeScopes().includes('BRANCH')
   const [month, setMonth] = useState<dayjs.Dayjs | null>(null)
   const [editing, setEditing] = useState<Editing | null>(null)
   const sets = useSetMenus()
   const detected = useDetectedSetMenus(month)
+  const notSets = useNotSets()
   const remove = useDeleteSetMenu()
+  const markNotSet = useMarkNotSet()
+  const unmarkNotSet = useUnmarkNotSet()
+  const unmark = (code: string) => unmarkNotSet.mutateAsync(code).then(
+    () => message.success('คืนเป็น Set แล้ว'), (error) => message.error(errorMessage(error)))
   const defined = useMemo(() => new Map((sets.data?.items ?? []).map((s) => [s.set_code, s])), [sets.data])
   const codeOptions = useMemo(() => {
     const options = new Map<string, string>()
@@ -245,17 +251,55 @@ export function SetMenuPage() {
                     {c.unit_cost == null && <Tag color="orange" style={{ marginLeft: 4 }}>ไม่มีต้นทุน</Tag>}
                   </span>))}</Space>) },
               { title: 'สถานะ', width: 120, render: (_, row) => row.defined
-                ? <Tag color="green">กำหนดแล้ว</Tag> : <Tag color="gold">ยังไม่กำหนด</Tag> },
-              ...(canEdit ? [{ title: '', width: 120, render: (_: unknown, row: DetectedSet) => {
+                ? <Tag color="green">กำหนดแล้ว</Tag> : row.not_set ? <Tag>ไม่ใช่ Set</Tag> : <Tag color="gold">ยังไม่กำหนด</Tag> },
+              ...(canEdit || isAdmin ? [{ title: '', width: 200, render: (_: unknown, row: DetectedSet) => {
                 const existing = defined.get(row.set_code)
+                if (row.not_set) {
+                  return isAdmin && (
+                    <Popconfirm title={`คืน ${row.set_code} เป็น Set ที่ตรวจพบ?`} okText="คืนเป็น Set" cancelText="ยกเลิก"
+                      onConfirm={() => unmark(row.set_code)}>
+                      <Button size="small">คืนเป็น Set</Button>
+                    </Popconfirm>)
+                }
                 return (
-                  <Button size="small" type={existing ? 'default' : 'primary'} onClick={() => setEditing(existing
-                    ? { code: existing.set_code, values: fromSetMenu(existing) } : { values: fromDetected(row) })}>
-                    {existing ? 'แก้ไข' : 'กำหนด Set'}
-                  </Button>)
+                  <Space>
+                    {canEdit && (
+                      <Button size="small" type={existing ? 'default' : 'primary'} onClick={() => setEditing(existing
+                        ? { code: existing.set_code, values: fromSetMenu(existing) } : { values: fromDetected(row) })}>
+                        {existing ? 'แก้ไข' : 'กำหนด Set'}
+                      </Button>)}
+                    {isAdmin && !existing && (
+                      <Popconfirm title={`ระบุว่า ${row.set_code} ไม่ใช่ Set Menu?`}
+                        description="รายงาน Food Cost จะแสดงรหัสนี้เป็นเมนูปกติ" okText="ไม่ใช่ Set" cancelText="ยกเลิก"
+                        onConfirm={() => markNotSet.mutateAsync({ code: row.set_code, name: row.set_name }).then(
+                          () => message.success('ระบุว่าไม่ใช่ Set แล้ว'), (error) => message.error(errorMessage(error)))}>
+                        <Button size="small" danger>ไม่ใช่ Set</Button>
+                      </Popconfirm>)}
+                  </Space>)
               } }] : []),
             ]} />
         </Card>
+        {(notSets.data?.items.length ?? 0) > 0 && (
+          <Card title="รายการที่ระบุว่าไม่ใช่ Set">
+            <Typography.Paragraph type="secondary">
+              ไม่นับเป็น Set ในหน้า Food Cost ทุกสาขาและทุกเดือน (แสดงเป็นเมนูปกติ)
+            </Typography.Paragraph>
+            <ErrorAlert error={notSets.error} />
+            <Table<NotSet> rowKey="product_code" size="small" loading={notSets.isFetching}
+              dataSource={notSets.data?.items ?? []} pagination={false}
+              columns={[
+                { title: 'รหัส', dataIndex: 'product_code', width: 110 },
+                { title: 'ชื่อ', dataIndex: 'product_name', render: (name) => name ?? '-' },
+                { title: 'ระบุโดย', width: 170, render: (_, row) => (
+                  <Space orientation="vertical" size={0}>{formatDateTime(row.updated_at)}
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{row.updated_by}</Typography.Text></Space>) },
+                ...(isAdmin ? [{ title: '', width: 130, render: (_: unknown, row: NotSet) => (
+                  <Popconfirm title={`คืน ${row.product_code} เป็น Set ที่ตรวจพบ?`} okText="คืนเป็น Set" cancelText="ยกเลิก"
+                    onConfirm={() => unmark(row.product_code)}>
+                    <Button size="small">คืนเป็น Set</Button>
+                  </Popconfirm>) }] : []),
+              ]} />
+          </Card>)}
       </Space>
       {editing && <SetMenuModal editing={editing} codeOptions={codeOptions} onClose={() => setEditing(null)} />}
     </>

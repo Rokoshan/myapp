@@ -26,6 +26,12 @@ CREATE_TABLES = (
     " PRIMARY KEY (set_code, line_no),"
     " CONSTRAINT fk_set_menu_items_set FOREIGN KEY (set_code) REFERENCES set_menus (set_code) ON DELETE CASCADE"
     ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    "CREATE TABLE IF NOT EXISTS set_menu_not_sets ("
+    " product_code VARCHAR(100) NOT NULL PRIMARY KEY,"
+    " product_name VARCHAR(255) NULL,"
+    " updated_by VARCHAR(64) NULL,"
+    " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 )
 
 
@@ -69,6 +75,8 @@ class SetMenuRepository(RecipeRepository):
                 "is_active = VALUES(is_active), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP",
                 (set_code, set_name, note, is_active, username))
             self._execute("DELETE FROM set_menu_items WHERE set_code = %s", (set_code,))
+            # Defining a set overrides an earlier "not a set" mark.
+            self._execute("DELETE FROM set_menu_not_sets WHERE product_code = %s", (set_code,))
             for line_no, item in enumerate(items, start=1):
                 self._execute(
                     "INSERT INTO set_menu_items (set_code, line_no, product_code, choice_group, quantity) "
@@ -79,6 +87,30 @@ class SetMenuRepository(RecipeRepository):
         self.ensure_tables()
         with self.transaction():
             _, count = self._execute("DELETE FROM set_menus WHERE set_code = %s", (set_code,))
+        return count > 0
+
+    def list_not_sets(self) -> list[dict]:
+        """Codes an admin marked as not a set although bills show ** components after them."""
+        self.ensure_tables()
+        return self._all("SELECT product_code, product_name, updated_by, updated_at FROM set_menu_not_sets "
+                         "ORDER BY product_code")
+
+    def mark_not_set(self, product_code: str, product_name: str | None, username: str) -> bool:
+        """False when the code is a defined set (delete or keep the set instead)."""
+        self.ensure_tables()
+        with self.transaction():
+            if self._one("SELECT 1 AS found FROM set_menus WHERE set_code = %s", (product_code,)):
+                return False
+            self._execute(
+                "INSERT INTO set_menu_not_sets (product_code, product_name, updated_by) VALUES (%s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE product_name = VALUES(product_name), updated_by = VALUES(updated_by), "
+                "updated_at = CURRENT_TIMESTAMP", (product_code, product_name, username))
+        return True
+
+    def unmark_not_set(self, product_code: str) -> bool:
+        self.ensure_tables()
+        with self.transaction():
+            _, count = self._execute("DELETE FROM set_menu_not_sets WHERE product_code = %s", (product_code,))
         return count > 0
 
     def set_component_rows(self, start: date, end: date, branch_key: str | None = None) -> list[dict]:

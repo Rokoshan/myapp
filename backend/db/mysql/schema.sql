@@ -229,6 +229,14 @@ CREATE TABLE IF NOT EXISTS set_menu_items (
     CONSTRAINT fk_set_menu_items_set FOREIGN KEY (set_code) REFERENCES set_menus (set_code) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Detected sets (rows followed by ** components) that an admin marked as not a set menu.
+CREATE TABLE IF NOT EXISTS set_menu_not_sets (
+    product_code VARCHAR(100) NOT NULL PRIMARY KEY,
+    product_name VARCHAR(255) NULL,
+    updated_by VARCHAR(64) NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS ending_template (
     material_code VARCHAR(15) NOT NULL,
     material_name VARCHAR(255) NOT NULL,

@@ -39,6 +39,7 @@ class FoodCostApiTests(unittest.TestCase):
             {"branch_key": "7", "short_name": "T21", "branch": "Terminal 21", "branch_thai": None}]
         self.repo.list_sets.return_value = []
         self.repo.list_exclusions.return_value = []
+        self.repo.list_not_sets.return_value = []
         self.repo.set_component_rows.return_value = []
         self.ingredients = MagicMock()
         for target, value in (("open_connection", MagicMock()), ("FoodCostRepository", lambda _: self.repo),
@@ -154,25 +155,20 @@ class FoodCostApiTests(unittest.TestCase):
         body = self.client.get("/api/v1/food-cost/branch").json()
         self.assertEqual((body["recipe_count"], body["without_recipe_count"], body["sold_cost"]), (2, 2, "70"))
 
-    def test_exclusion_management_permissions_validation_and_restore(self):
-        headers = self.login("both")
+    def test_exclusion_management_is_admin_only(self):
+        save_user("admin", self.password, True, [])
+        body = {"items": [{"product_code": "CUP"}]}
+        for username in ("both", "editor"):
+            headers = self.login(username)
+            self.assertEqual(self.client.get("/api/v1/food-cost/exclusions").status_code, 403)
+            self.assertEqual(self.client.get("/api/v1/food-cost/exclusions/lookup?code=CUP").status_code, 403)
+            self.assertEqual(self.client.post("/api/v1/food-cost/exclusions", json=body,
+                                              headers=headers).status_code, 403)
+            self.assertEqual(self.client.delete("/api/v1/food-cost/exclusions/CUP",
+                                                headers=headers).status_code, 403)
+            self.client.cookies.clear()
+        headers = self.login("admin")
         self.assertEqual(self.client.get("/api/v1/food-cost/exclusions").json(), {"items": []})
-        self.assertEqual(self.client.put("/api/v1/food-cost/exclusions/CUP", json={}, headers=headers).status_code, 403)
-        self.assertEqual(self.client.delete("/api/v1/food-cost/exclusions/CUP", headers=headers).status_code, 403)
-        self.client.cookies.clear()
-        save_user("ckeditor", self.password, False, ["food_cost.view", "recipes.edit", "scope.central_kitchen"])
-        headers = self.login("ckeditor")
-        self.assertEqual(self.client.put("/api/v1/food-cost/exclusions/CUP", json={}, headers=headers).status_code, 403)
-        self.assertEqual(self.client.get("/api/v1/food-cost/exclusions").status_code, 403)
-        self.client.cookies.clear()
-        headers = self.login("editor")
-        self.assertEqual(self.client.put("/api/v1/food-cost/exclusions/%20", json={}, headers=headers).status_code, 422)
-        self.assertEqual(self.client.put("/api/v1/food-cost/exclusions/CUP",
-                                        json={"note": "x" * 501}, headers=headers).status_code, 422)
-        response = self.client.put("/api/v1/food-cost/exclusions/%20CUP%20",
-                                   json={"product_name": " Cup ", "note": " Not a menu "}, headers=headers)
-        self.assertEqual(response.status_code, 200, response.text)
-        self.repo.save_exclusion.assert_called_once_with("CUP", "Cup", "Not a menu", "editor")
         self.repo.list_exclusions.return_value = [{"product_code": "CUP", "product_name": "Cup"}]
         self.assertEqual(self.client.get("/api/v1/food-cost/exclusions").json()["items"][0]["product_code"], "CUP")
         self.repo.delete_exclusion.return_value = True
@@ -180,6 +176,38 @@ class FoodCostApiTests(unittest.TestCase):
         self.repo.delete_exclusion.assert_called_once_with("CUP")
         self.repo.delete_exclusion.return_value = False
         self.assertEqual(self.client.delete("/api/v1/food-cost/exclusions/CUP", headers=headers).status_code, 404)
+
+    def test_save_several_exclusions_at_once_validates_every_row(self):
+        save_user("admin", self.password, True, [])
+        headers = self.login("admin")
+        url = "/api/v1/food-cost/exclusions"
+        for items in ([], [{"product_code": " "}], [{"product_code": "CUP", "note": "x" * 501}],
+                      [{"product_code": "CUP"}, {"product_code": " CUP "}]):
+            with self.subTest(items=items):
+                self.assertEqual(self.client.post(url, json={"items": items}, headers=headers).status_code, 422)
+        self.repo.save_exclusions.assert_not_called()
+        response = self.client.post(url, headers=headers, json={"items": [
+            {"product_code": " CUP ", "product_name": " Cup ", "note": " Not a menu "},
+            {"product_code": "ICE", "product_name": "", "note": None}]})
+        self.assertEqual(response.json(), {"saved": 2})
+        self.repo.save_exclusions.assert_called_once_with([
+            {"product_code": "CUP", "product_name": "Cup", "note": "Not a menu"},
+            {"product_code": "ICE", "product_name": None, "note": None}], "admin")
+
+    def test_lookup_product_name_from_bills_then_latest_snapshot(self):
+        save_user("admin", self.password, True, [])
+        self.login("admin")
+        self.repo.snapshot_months.return_value = [{"year": 2026, "month": 11}]
+        self.repo.snapshot_products.return_value = [{"product_code": "ICE ", "product_name": "น้ำแข็ง"}]
+        self.repo.sold_product_name.return_value = "แก้วเปล่า"
+        self.assertEqual(self.client.get("/api/v1/food-cost/exclusions/lookup?code=%20CUP").json(),
+                         {"product_code": "CUP", "product_name": "แก้วเปล่า"})
+        self.repo.sold_product_name.assert_called_once_with("CUP")
+        self.repo.snapshot_products.assert_not_called()
+        self.repo.sold_product_name.return_value = None
+        self.assertEqual(self.client.get("/api/v1/food-cost/exclusions/lookup?code=ICE").json()["product_name"],
+                         "น้ำแข็ง")
+        self.assertIsNone(self.client.get("/api/v1/food-cost/exclusions/lookup?code=ZZ").json()["product_name"])
 
     def test_branch_sales_weighted_average_and_bh_materials(self):
         self.repo.snapshot_months.return_value = [{"year": 2026, "month": 11}]
@@ -286,6 +314,11 @@ class FoodCostApiTests(unittest.TestCase):
         self.assertEqual(body["without_recipe_count"], 0)
         self.assertEqual((items["PM1"]["actual_cost"], items["PM1"]["standard_cost"]), ("40", "45"))
         self.assertIn("FO1", [c["product_code"] for c in items["PM1"]["components_sold"]])
+        self.repo.list_exclusions.return_value = []
+        self.repo.list_not_sets.return_value = [{"product_code": "PM2"}]
+        body = self.client.get("/api/v1/food-cost/branch").json()
+        pm2 = body["without_recipe"][0]["departments"][0]["items"][0]
+        self.assertEqual((pm2["product_code"], pm2["has_components"], pm2["components_sold"]), ("PM2", False, []))
 
     def test_branch_compare_summarizes_every_branch_and_total(self):
         self.repo.sales_shops.return_value = [
@@ -355,6 +388,27 @@ class FoodCostApiTests(unittest.TestCase):
         self.assertEqual(item["components"][0], {"product_code": "FO1", "product_name": "ส้มตำ", "quantity": "2",
                                                  "amount": "0", "per_set": "1", "unit_cost": "20",
                                                  "extra_price": None})
+        self.assertFalse(item["not_set"])
+        self.repo.list_not_sets.return_value = [{"product_code": "PM1"}]
+        self.assertTrue(self.client.get("/api/v1/set-menus/detected").json()["items"][0]["not_set"])
+
+    def test_marking_detected_set_as_not_a_set_is_admin_only(self):
+        save_user("admin", self.password, True, [])
+        for username in ("both", "editor"):
+            headers = self.login(username)
+            self.assertEqual(self.client.put("/api/v1/set-menus/not-sets/PM1", json={},
+                                             headers=headers).status_code, 403)
+            self.assertEqual(self.client.delete("/api/v1/set-menus/not-sets/PM1", headers=headers).status_code, 403)
+            self.client.cookies.clear()
+        headers = self.login("admin")
+        self.repo.mark_not_set.return_value = True
+        response = self.client.put("/api/v1/set-menus/not-sets/PM1", json={"product_name": " เซ็ต "}, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.repo.mark_not_set.assert_called_once_with("PM1", "เซ็ต", "admin")
+        self.repo.mark_not_set.return_value = False
+        self.assertEqual(self.client.put("/api/v1/set-menus/not-sets/PM1", json={}, headers=headers).status_code, 409)
+        self.repo.unmark_not_set.return_value = False
+        self.assertEqual(self.client.delete("/api/v1/set-menus/not-sets/PM1", headers=headers).status_code, 404)
 
     def test_set_upcharge_options_and_average_selling_price(self):
         self.repo.snapshot_months.return_value = [{"year": 2026, "month": 11}]
@@ -408,14 +462,15 @@ class FoodCostExclusionRepositoryTests(unittest.TestCase):
         self.connection.in_transaction = False
         self.repo = FoodCostRepository(self.connection)
 
-    def test_save_commits_parameterized_upsert_and_delete_commits_restore(self):
+    def test_save_commits_every_parameterized_upsert_and_delete_commits_restore(self):
         code = "CUP'; --"
-        self.repo.save_exclusion(code, "Cup", "Not a menu", "editor")
+        self.repo.save_exclusions([{"product_code": code, "product_name": "Cup", "note": "Not a menu"},
+                                   {"product_code": "ICE", "product_name": None, "note": None}], "admin")
         cursor = self.connection.cursor.return_value
-        sql, params = cursor.execute.call_args.args
-        self.assertIn("ON DUPLICATE KEY UPDATE", sql)
-        self.assertNotIn(code, sql)
-        self.assertEqual(params, (code, "Cup", "Not a menu", "editor"))
+        upserts = [c.args for c in cursor.execute.call_args_list if "INSERT" in c.args[0]]
+        self.assertEqual([params for _, params in upserts],
+                         [(code, "Cup", "Not a menu", "admin"), ("ICE", None, None, "admin")])
+        self.assertTrue(all("ON DUPLICATE KEY UPDATE" in sql and code not in sql for sql, _ in upserts))
         self.connection.commit.assert_called_once()
         self.connection.reset_mock()
         cursor.rowcount = 1
@@ -424,11 +479,12 @@ class FoodCostExclusionRepositoryTests(unittest.TestCase):
                          ("DELETE FROM food_cost_exclusions WHERE product_code = %s", (code,)))
         self.connection.commit.assert_called_once()
 
-    def test_write_failure_rolls_back_and_propagates(self):
+    def test_any_row_failure_rolls_back_whole_batch(self):
         cursor = self.connection.cursor.return_value
-        cursor.execute.side_effect = [None, RuntimeError("write failed")]
+        cursor.execute.side_effect = [None, None, RuntimeError("write failed")]
         with self.assertRaisesRegex(RuntimeError, "write failed"):
-            self.repo.save_exclusion("CUP", None, None, "editor")
+            self.repo.save_exclusions([{"product_code": c, "product_name": None, "note": None}
+                                       for c in ("CUP", "ICE")], "admin")
         self.connection.rollback.assert_called_once()
         self.connection.commit.assert_not_called()
 

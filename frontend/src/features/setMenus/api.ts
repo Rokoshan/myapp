@@ -53,6 +53,7 @@ export interface DetectedSet {
   set_code: string
   set_name: string | null
   defined: boolean
+  not_set: boolean
   set_quantity: string
   component_amount: string
   components: DetectedComponent[]
@@ -100,6 +101,32 @@ export function useDeleteSetMenu() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (code: string) => api.delete(`${PATH}/${encodeURIComponent(code)}`),
+    onSuccess: () => invalidate(client),
+  })
+}
+
+export interface NotSet { product_code: string; product_name: string | null; updated_by: string | null; updated_at: string }
+
+export function useNotSets() {
+  return useQuery({
+    queryKey: [...keys.all, 'not-sets'],
+    queryFn: () => api.get<{ items: NotSet[] }>(`${PATH}/not-sets`),
+  })
+}
+
+export function useMarkNotSet() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ code, name }: { code: string; name: string | null }) =>
+      api.put(`${PATH}/not-sets/${encodeURIComponent(code)}`, { product_name: name }),
+    onSuccess: () => invalidate(client),
+  })
+}
+
+export function useUnmarkNotSet() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (code: string) => api.delete(`${PATH}/not-sets/${encodeURIComponent(code)}`),
     onSuccess: () => invalidate(client),
   })
 }

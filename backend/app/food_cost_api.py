@@ -26,7 +26,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.portal_auth import SCOPE_BRANCH, SCOPE_CK, require_permission
 from app.repositories.food_cost_repository import FoodCostRepository
@@ -55,13 +55,17 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 class ExclusionIn(BaseModel):
+    product_code: Annotated[Text, StringConstraints(min_length=1, max_length=100)]
     product_name: Annotated[Text, StringConstraints(max_length=255)] | None = None
     note: Annotated[Text, StringConstraints(max_length=500)] | None = None
 
 
-def _authorize_exclusion_write(request: Request) -> dict:
-    _authorize(request, SCOPE_BRANCH)
-    return require_permission(request, "recipes.edit")
+class ExclusionsIn(BaseModel):
+    items: list[ExclusionIn] = Field(min_length=1, max_length=200)
+
+
+def _authorize_exclusions(request: Request) -> dict:
+    return require_permission(request, admin=True)
 
 
 def _product_code(value: str) -> str:
@@ -73,26 +77,47 @@ def _product_code(value: str) -> str:
 
 @router.get("/exclusions")
 def list_exclusions(request: Request, response: Response):
-    _authorize(request, SCOPE_BRANCH)
+    _authorize_exclusions(request)
     with open_connection() as connection:
         items = FoodCostRepository(connection).list_exclusions()
     response.headers["Cache-Control"] = "no-store"
     return _json({"items": items})
 
 
-@router.put("/exclusions/{product_code}")
-def save_exclusion(request: Request, product_code: ProductCode, data: ExclusionIn):
-    user = _authorize_exclusion_write(request)
-    code = _product_code(product_code)
+@router.get("/exclusions/lookup")
+def lookup_product(request: Request, code: Annotated[str, Query(min_length=1, max_length=100)]):
+    """Product name of a POS code: latest POS bill name, else the latest product snapshot."""
+    _authorize_exclusions(request)
+    code = _product_code(code)
     with open_connection() as connection:
-        FoodCostRepository(connection).save_exclusion(
-            code, data.product_name or None, data.note or None, user["username"])
-    return {"product_code": code}
+        repo = FoodCostRepository(connection)
+        name = repo.sold_product_name(code)
+        if name is None:
+            months = repo.snapshot_months()
+            products = repo.snapshot_products(months[0]["year"], months[0]["month"]) if months else []
+            product = next((p for p in products if str(p.get("product_code") or "").strip() == code), None)
+            name = product.get("product_name") if product else None
+    return {"product_code": code, "product_name": name}
+
+
+@router.post("/exclusions")
+def save_exclusions(request: Request, data: ExclusionsIn):
+    """Add or update several exclusions in one transaction."""
+    user = _authorize_exclusions(request)
+    items = {}
+    for item in data.items:
+        if item.product_code in items:
+            raise HTTPException(422, f"รหัสสินค้าซ้ำ: {item.product_code}")
+        items[item.product_code] = {"product_code": item.product_code, "product_name": item.product_name or None,
+                                    "note": item.note or None}
+    with open_connection() as connection:
+        FoodCostRepository(connection).save_exclusions(list(items.values()), user["username"])
+    return {"saved": len(items)}
 
 
 @router.delete("/exclusions/{product_code}", status_code=204)
 def delete_exclusion(request: Request, product_code: ProductCode):
-    _authorize_exclusion_write(request)
+    _authorize_exclusions(request)
     with open_connection() as connection:
         if not FoodCostRepository(connection).delete_exclusion(_product_code(product_code)):
             raise HTTPException(404, "ไม่พบรายการยกเว้น")
@@ -256,8 +281,13 @@ def _sold_components(linked: dict | None) -> list[dict]:
 
 
 def _branch_menus(products: list[dict], recipes: list[dict], sales: dict, set_menus: list[dict],
-                  linked_sets: dict, shop: str | None, excluded_codes: set[str] | None = None) -> dict:
-    """Menus with recipes (incl. set menus), BH material recipe rows and products sold without a recipe."""
+                  linked_sets: dict, shop: str | None, excluded_codes: set[str] | None = None,
+                  not_set_codes: set[str] | None = None) -> dict:
+    """Menus with recipes (incl. set menus), BH material recipe rows and products sold without a recipe.
+
+    not_set_codes: detected sets an admin marked as not a set; they are reported as ordinary menus."""
+    if not_set_codes:
+        linked_sets = {code: entry for code, entry in linked_sets.items() if code not in not_set_codes}
     catalog = {str(p["product_code"]).strip(): p for p in products}
 
     def placement(code: str, fallback_name: str | None) -> dict:
@@ -371,8 +401,9 @@ def branch(
         set_menus = repo.list_sets(active_only=True)
         linked_sets = link_components(repo.set_component_rows(*_month_range(year, month), shop))
         excluded_codes = {item["product_code"] for item in repo.list_exclusions()}
+        not_set_codes = {item["product_code"] for item in repo.list_not_sets()}
 
-    menus = _branch_menus(products, recipes, sales, set_menus, linked_sets, shop, excluded_codes)
+    menus = _branch_menus(products, recipes, sales, set_menus, linked_sets, shop, excluded_codes, not_set_codes)
     with_recipe = menus["with_recipe"]
     material_recipes = []
     if menus["material_rows"]:
@@ -413,6 +444,7 @@ def branch_compare(
         set_menus = repo.list_sets(active_only=True)
         component_rows = repo.set_component_rows(start, end)
         excluded_codes = {item["product_code"] for item in repo.list_exclusions()}
+        not_set_codes = {item["product_code"] for item in repo.list_not_sets()}
 
     sales_by_shop: dict = defaultdict(dict)
     total_sales: dict = {}
@@ -428,7 +460,8 @@ def branch_compare(
         components_by_shop[row["branch_key"]].append(row)
 
     def summarize(sales: dict, rows: list[dict], shop: str | None) -> dict:
-        menus = _branch_menus(products, recipes, sales, set_menus, link_components(rows), shop, excluded_codes)
+        menus = _branch_menus(products, recipes, sales, set_menus, link_components(rows), shop, excluded_codes,
+                              not_set_codes)
         return _summary(menus["with_recipe"])
 
     branches = [{"branch_key": s["branch_key"], "short_name": s["short_name"],
