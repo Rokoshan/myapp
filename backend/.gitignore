@@ -38,3 +38,5 @@ tests/*
 !tests/test_portal_auth.py
 !tests/test_material_cost_api.py
 !tests/test_ingredient_admin_api.py
+!tests/test_pos_stockonly.py
+!tests/test_display_name_import.py

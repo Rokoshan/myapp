@@ -264,6 +264,48 @@ def delete_display_name(material_code: str, service: Service):
     return {"deleted": material_code}
 
 
+@router.get("/recipe-display-names/template.xlsx")
+def display_names_template():
+    return Response(recipe_excel.display_names_template_bytes(), media_type=XLSX_TYPE, headers={
+        "Content-Disposition": 'attachment; filename="display_names_template.xlsx"',
+        "Cache-Control": "no-store"})
+
+
+def _display_name_import(file: UploadFile, service: RecipeService, *, commit: bool) -> dict:
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(422, "รองรับเฉพาะไฟล์ .xlsx")
+    try:
+        items = recipe_excel.parse_display_names(file.file.read(recipe_excel.MAX_FILE_BYTES + 1))
+    except recipe_excel.ExcelRecipeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    codes = [item["material_code"] for item in items if not item["errors"]]
+    found = service.ingredients.find_ingredients(codes) if codes else {}
+    existing = service.repo.display_names(codes) if codes else {}
+    for item in items:
+        code = item["material_code"]
+        item["material_name"] = (found.get(code) or {}).get("name")
+        item["previous_name"] = existing.get(code)
+        if not item["errors"] and code not in found:
+            item["errors"].append("ไม่พบรหัสวัตถุดิบในระบบ")
+    invalid = sum(bool(item["errors"]) for item in items)
+    if commit and invalid:
+        raise HTTPException(422, "ไม่บันทึกข้อมูล: กรุณาแก้ไขข้อผิดพลาดทั้งหมดและตรวจไฟล์ใหม่")
+    if commit:
+        service.repo.save_display_name_rows(items, service.actor)
+    return {"items": items, "total": len(items), "invalid": invalid,
+            "valid": len(items) - invalid, "committed": commit}
+
+
+@router.post("/recipe-display-names/import/preview")
+def display_names_import_preview(service: Service, file: Annotated[UploadFile, File()]):
+    return _display_name_import(file, service, commit=False)
+
+
+@router.post("/recipe-display-names/import/commit")
+def display_names_import_commit(service: Service, file: Annotated[UploadFile, File()]):
+    return _display_name_import(file, service, commit=True)
+
+
 # --- recipes -------------------------------------------------------------------------------------
 
 @router.get("/recipes")

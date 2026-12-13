@@ -111,6 +111,15 @@ src/
 
 ## API ที่ Backend ต้องมี
 
+หน้า **ชื่อใน PDF** มีปุ่ม **นำเข้า Excel** และ **ดาวน์โหลด Template**:
+ใช้ไฟล์ `.xlsx` ไม่เกิน 5 MB, Sheet `display_names`, คอลัมน์ `material_code` และ `display_name`
+(หนึ่งแถวต่อรหัส ไม่เกิน 5,000 แถว; ตั้งรหัสเป็น Text เพื่อรักษาเลขศูนย์นำหน้า)
+ตรวจไฟล์เพื่อดูชื่อเดิมและชื่อใหม่ก่อนยืนยัน รหัสซ้ำ ช่องว่าง สูตร Excel และรหัสที่ไม่มีในระบบเป็นข้อผิดพลาด
+ต้องแก้ทั้งหมดก่อนบันทึก ระบบอัปเดตเฉพาะรหัสในไฟล์ภายใน transaction เดียว ไม่ลบหรือเปลี่ยนรหัสอื่น
+และไม่มีผลต่อต้นทุน ใช้ `GET /api/v1/recipe-display-names/template.xlsx`,
+`POST /api/v1/recipe-display-names/import/preview` และ `POST /api/v1/recipe-display-names/import/commit`
+(multipart `file`; คืน `{items, total, valid, invalid, committed}`; ยืนยันนำเข้าต้องมี `recipes.edit`).
+
 หน้าเว็บใช้ session cookie กับสิทธิ์ Recipes และ CSRF token; API Key เดิมสงวนสำหรับ integrations ตัวเลขทศนิยมรับส่งเป็น String Error ใช้รูปแบบ FastAPI (`{"detail": ...}` โดย `422` อาจเป็น Array ของข้อความ) และใช้ `409` เมื่อ `lock_version` ไม่ตรงหรือข้อมูลชนกัน Type ของ Recipes อยู่ใน [src/api/types.ts](src/api/types.ts)
 
 Material Cost ใช้ `GET /api/v1/material-cost/ingredients` สำหรับตัวเลือก และ

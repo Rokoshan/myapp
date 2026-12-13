@@ -150,6 +150,30 @@ export function useDisplayNames() {
   })
 }
 
+export interface DisplayNameImportResult {
+  items: { row: number; material_code: string | null; display_name: string | null;
+    material_name: string | null; previous_name: string | null; errors: string[] }[]
+  total: number
+  valid: number
+  invalid: number
+  committed: boolean
+}
+
+export function useDisplayNameImport(commit: boolean) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (file: File) => api.upload<DisplayNameImportResult>(
+      `/api/v1/recipe-display-names/import/${commit ? 'commit' : 'preview'}`, file),
+    onSuccess: () => commit ? client.invalidateQueries({ queryKey: ['recipe-display-names'] }) : undefined,
+  })
+}
+
+export function useDisplayNameTemplate() {
+  return useMutation({
+    mutationFn: () => api.download('/api/v1/recipe-display-names/template.xlsx', 'display_names_template.xlsx'),
+  })
+}
+
 export function useSaveDisplayNames() {
   const client = useQueryClient()
   return useMutation({

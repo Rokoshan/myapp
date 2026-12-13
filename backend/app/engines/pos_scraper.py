@@ -73,6 +73,54 @@ def format_duration(delta) -> str:
     minutes, seconds = divmod(remainder, 60)
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
+
+def _parse_stockonly_rows(rows: list[dict]) -> list[dict]:
+    if not rows:
+        raise ValueError("Stock-only report table has no header")
+
+    def is_section_header(row: dict) -> bool:
+        return row["color"] == [80, 112, 147] and row["colspan"] == 12 and bool(row["cells"])
+
+    records = []
+    index = 1
+    payment_type = ""
+    fields = ("product_code", "product_name", "unit_price", "quantity", "total_price")
+    while index < len(rows):
+        if not is_section_header(rows[index]):
+            raise ValueError(f"Invalid stock-only section headers at row {index + 1}")
+        # A payment header is only present when starting a new payment section.
+        if index + 1 < len(rows) and is_section_header(rows[index + 1]):
+            payment_type = rows[index]["cells"][0].strip()
+            index += 1
+        if not payment_type:
+            raise ValueError(f"Invalid stock-only section headers at row {index + 1}: missing payment type")
+        group, separator, dept = rows[index]["cells"][0].partition(":")
+        if not separator or not group.strip() or not dept.strip():
+            raise ValueError(f"Invalid stock-only section labels at row {index + 1}")
+        index += 1
+
+        data_rows = []
+        while index < len(rows) and rows[index]["color"] == [255, 255, 255]:
+            data_rows.append(rows[index]["cells"])
+            index += 1
+        if not data_rows:
+            raise ValueError(f"Stock-only section has no total row at row {index + 1}")
+        for cells in data_rows[:-1]:
+            if len(cells) <= 6:
+                raise ValueError(f"Stock-only product row has {len(cells)} cells, expected at least 7")
+            record = {
+                "payment_type": payment_type,
+                "productgroup": group.strip(),
+                "productdept": dept.strip(),
+            }
+            record.update(zip(fields, (cells[i].strip() for i in (1, 2, 3, 4, 6))))
+            records.append(record)
+
+        while index < len(rows) and rows[index]["color"] == [235, 235, 235]:
+            index += 1
+    return records
+
+
 class BaseScraper:
     def __init__(self, headless: bool = False):
         self.headless = headless
@@ -2069,51 +2117,110 @@ class POSScraper(BaseScraper):
         if failures:
             raise RuntimeError("Ending template update failed:\n" + "\n".join(failures))
 
+    async def _extract_stockonly_data(self, page):
+        await page.wait_for_selector('span#MyTable', state='visible', timeout=150000)
+        await page.wait_for_selector('span#startTable tbody', state='attached', timeout=30000)
+        rows = await page.evaluate('''() => {
+            const body = document.querySelector('span#startTable tbody');
+            return Array.from(body.rows, row => {
+                const cells = Array.from(row.cells);
+                const declaredColor = row.getAttribute('bgcolor')
+                    || cells.find(cell => cell.hasAttribute('bgcolor'))?.getAttribute('bgcolor');
+                const style = document.createElement('span').style;
+                if (declaredColor) style.backgroundColor = declaredColor;
+                const colors = [
+                    style.backgroundColor,
+                    ...[cells[0], row].filter(Boolean)
+                        .map(element => getComputedStyle(element).backgroundColor),
+                ];
+                const background = colors
+                    .map(color => color.match(/rgba?\\(\\s*(\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\s*\\)/))
+                    .find(color => color && (color[4] === undefined || Number(color[4]) > 0));
+                return {
+                    color: background ? background.slice(1, 4).map(Number) : [255, 255, 255],
+                    colspan: cells[0]?.colSpan || 0,
+                    cells: cells.map(cell => cell.innerText.trim()),
+                };
+            });
+        }''')
+        return _parse_stockonly_rows(rows)
+
     async def import_stockonly(self, year: int, month: int, max_concurrency: int, max_attempts: int):
+        """Return stock-only product rows keyed by branch, without saving them."""
+        date(year, month, 1)
+        if max_concurrency < 1 or max_attempts < 1:
+            raise ValueError("max_concurrency and max_attempts must be at least 1")
+
         run_id = uuid4().hex[:12]
         stock_only_url = 'http://203.150.199.46/promisesystem7/Reports/report_sale_stockonly.aspx?ID=520&Order=130&GroupID=8'
         
         logger.info("Starting stock-only import for %s year=%d month=%d", run_id, year, month)
         
-        branchkeys = self.tran_repo.execute_custom_query("SELECT branchkey FROM shopinfo WHERE branchkey <> '1'")
+        branches = self.tran_repo.execute_custom_query("SELECT branchkey FROM shopinfo WHERE branchkey <> '1'")
+        if branches.empty:
+            raise RuntimeError("No branches found for stock-only import")
+        branchkeys = [str(branchkey).strip() for branchkey in branches['branchkey']]
         
         sem = asyncio.Semaphore(max_concurrency)
         self.page = await self.login()
         
         async def stockonly_import(branchkey: str):
             logger.info("Importing stock-only for branch %s", branchkey)
-        
+
             async with sem:
-                page = await self.context.new_page()
-                
-                try:
-                    await page.goto(stock_only_url, timeout=60000)
-                    
-                    await page.locator('input#optViewByMonth').click()
-                    
-                    monthyear_box = page.locator('div#MonthYearDate_DateText')
-                    await monthyear_box.locator('select[name="MonthYearDate_Month"]').select_option(str(month))
-                    await monthyear_box.locator('select[name="MonthYearDate_Year"]').select_option(str(year))
-                    
-                    branch_dropdown = page.locator('select#cboShopInfo')
-                    
-                    await branch_dropdown.select_option(branchkey)
-                    await page.locator('input#SubmitForm').dispatch_event("click")
-                    await page.wait_for_load_state("networkidle")
-                    
-                except Exception as e:
-                    logger.error("Failed to import stock-only for %s: %s", run_id, e)
-                    
-                finally:
-                    await page.close()
-                    
-            
-        
-        tasks = [stockonly_import(str(branchkey).strip()) for branchkey in branchkeys]
-        await asyncio.gather(*tasks, return_exceptions=True)
-        return
+                for attempt in range(1, max_attempts + 1):
+                    page = None
+                    try:
+                        page = await self.context.new_page()
+                        await page.goto(stock_only_url, timeout=60000)
+                        await page.locator('input#optViewByMonth').click()
+                        monthyear_box = page.locator('div#MonthYearDate_DateText')
+                        await monthyear_box.locator('select[name="MonthYearDate_Month"]').select_option(str(month))
+                        await monthyear_box.locator('select[name="MonthYearDate_Year"]').select_option(str(year))
+                        await page.locator('select#cboShopInfo').select_option(branchkey)
+                        await page.locator('input#SubmitForm').dispatch_event("click")
+                        await page.wait_for_load_state("networkidle")
+
+                        return await self._extract_stockonly_data(page)
+                    except Exception:
+                        logger.exception(
+                            "Stock-only request failed run_id=%s branch=%s attempt=%d/%d",
+                            run_id, branchkey, attempt, max_attempts,
+                        )
+                        if attempt == max_attempts:
+                            raise
+                    finally:
+                        if page is not None:
+                            await page.close()
+
+        results = await asyncio.gather(
+            *(stockonly_import(branchkey) for branchkey in branchkeys),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+        failures = [
+            f"branch={branchkey}: {result}"
+            for branchkey, result in zip(branchkeys, results)
+            if isinstance(result, Exception)
+        ]
+        if failures:
+            raise RuntimeError("Stock-only request failed:\n" + "\n".join(failures))
+        return dict(zip(branchkeys, results))
 
 if __name__ == "__main__":
     import asyncio
-    scraper = POSScraper(headless=False)  # Replace with the actual class name
-    asyncio.run(scraper.import_stockonly(year=2026, month=12, max_concurrency= 5, max_attempts=3))
+
+    async def main():
+        import json
+
+        scraper = POSScraper(headless=False)
+        try:
+            results = await scraper.import_stockonly(year=2026, month=12, max_concurrency=5, max_attempts=3)
+            # print(json.dumps(results, ensure_ascii=False, indent=2))
+            print(results)
+        finally:
+            await scraper.close()
+
+    asyncio.run(main())

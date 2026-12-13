@@ -278,13 +278,18 @@ class RecipeRepository:
         return {row["material_code"]: row["display_name"] for row in rows}
 
     def save_display_names(self, display_name: str, material_codes: list[str], updated_by: str) -> None:
+        self.save_display_name_rows(
+            [{"material_code": code, "display_name": display_name} for code in dict.fromkeys(material_codes)],
+            updated_by)
+
+    def save_display_name_rows(self, rows: list[dict], updated_by: str) -> None:
         self.ensure_display_names_table()
         with self.transaction():
-            for code in dict.fromkeys(material_codes):
+            for row in rows:
                 self._execute(
                     "INSERT INTO ingredient_display_names (material_code, display_name, updated_by) VALUES (%s, %s, %s) "
                     "ON DUPLICATE KEY UPDATE display_name = VALUES(display_name), updated_by = VALUES(updated_by)",
-                    (code, display_name, updated_by))
+                    (row["material_code"], row["display_name"], updated_by))
 
     def delete_display_name(self, material_code: str) -> bool:
         self.ensure_display_names_table()

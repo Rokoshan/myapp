@@ -41,6 +41,73 @@ class ExcelRecipeError(ValueError):
     """The workbook cannot be read; nothing has been checked or saved."""
 
 
+def display_names_template_bytes() -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "display_names"
+    sheet.append(("material_code", "display_name"))
+    sheet.freeze_panes = "A2"
+    sheet.column_dimensions["A"].width = 24
+    sheet.column_dimensions["B"].width = 40
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for row in range(2, 502):
+        sheet.cell(row, 1).number_format = "@"
+        sheet.cell(row, 2).number_format = "@"
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
+
+def parse_display_names(content: bytes) -> list[dict]:
+    """Read PDF name mappings, retaining row numbers and rejecting ambiguous codes."""
+    if len(content) > MAX_FILE_BYTES:
+        raise ExcelRecipeError("ไฟล์ต้องไม่เกิน 5 MB")
+    workbook = None
+    try:
+        with ZipFile(BytesIO(content)) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > MAX_UNCOMPRESSED_BYTES:
+                raise ExcelRecipeError("ข้อมูลในไฟล์ Excel ใหญ่เกินกำหนด")
+        workbook = load_workbook(BytesIO(content), read_only=True, data_only=False)
+        if "display_names" not in workbook.sheetnames:
+            raise ExcelRecipeError("ไม่พบ Sheet display_names (ดาวน์โหลด Template)")
+        items, seen = [], {}
+        for number, values in _rows(workbook["display_names"], ("material_code", "display_name"), (), 5000):
+            errors = []
+            item = {"row": number, **values, "errors": errors}
+            for name, limit in (("material_code", 50), ("display_name", 255)):
+                value = values[name]
+                if value is not None and not isinstance(value, str):
+                    item[name] = None
+                    errors.append(f"{name}: ต้องเป็นข้อความ (ตั้ง Format เป็น Text)")
+                    continue
+                text = value.strip() if value is not None else ""
+                item[name] = text or None
+                if not text:
+                    errors.append(f"{name}: ต้องไม่ว่าง")
+                elif text.startswith("="):
+                    errors.append(f"{name}: ไม่รองรับสูตร Excel กรุณาวางเป็นค่าข้อมูล")
+                elif len(text) > limit:
+                    errors.append(f"{name}: ต้องไม่เกิน {limit} ตัวอักษร")
+            code = item["material_code"]
+            if code:
+                if code in seen:
+                    errors.append(f"material_code: ซ้ำกับแถว {seen[code]['row']}")
+                    seen[code]["errors"].append(f"material_code: ซ้ำกับแถว {number}")
+                else:
+                    seen[code] = item
+            items.append(item)
+        if not items:
+            raise ExcelRecipeError("ไม่พบข้อมูลใน Sheet display_names")
+        return items
+    except (BadZipFile, InvalidFileException, ParseError, KeyError, EOFError) as exc:
+        raise ExcelRecipeError("อ่านไฟล์ไม่ได้ กรุณาใช้ไฟล์ Excel .xlsx ที่ถูกต้อง") from exc
+    finally:
+        if workbook is not None:
+            workbook.close()
+
+
 def template_bytes() -> bytes:
     workbook = Workbook()
     recipes = workbook.active

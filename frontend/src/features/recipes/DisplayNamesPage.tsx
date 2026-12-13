@@ -1,12 +1,13 @@
-import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
-import { App, AutoComplete, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd'
+import { DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons'
+import { Alert, App, AutoComplete, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, Upload } from 'antd'
 import { useMemo, useState } from 'react'
 import { usePermission } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { errorMessage } from '../../lib/errors'
 import { useDebouncedValue } from '../../lib/useDebouncedValue'
 import { useIngredientSearch } from '../ingredients/api'
-import { type DisplayName, useDeleteDisplayName, useDisplayNames, useSaveDisplayNames } from './api'
+import { type DisplayName, type DisplayNameImportResult, useDeleteDisplayName, useDisplayNames, useSaveDisplayNames,
+  useDisplayNameImport, useDisplayNameTemplate } from './api'
 
 interface Group {
   display_name: string
@@ -20,6 +21,7 @@ export function DisplayNamesPage() {
   const { message } = App.useApp()
   const [search, setSearch] = useState('')
   const [editing, setEditing] = useState<Group | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
 
   const groups = useMemo(() => {
     const map = new Map<string, DisplayName[]>()
@@ -51,6 +53,9 @@ export function DisplayNamesPage() {
       extra={
         <Space wrap>
           <Input.Search allowClear placeholder="ค้นหาชื่อ / รหัส" style={{ width: 240 }} onSearch={setSearch} onChange={(e) => !e.target.value && setSearch('')} />
+          {canEdit && (
+            <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>นำเข้า Excel</Button>
+          )}
           {canEdit && (
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({ display_name: '', items: [] })}>
               เพิ่มชื่อ
@@ -125,7 +130,75 @@ export function DisplayNamesPage() {
           onClose={() => setEditing(null)}
         />
       )}
+      {importOpen && <DisplayNameImportModal onClose={() => setImportOpen(false)} />}
     </Card>
+  )
+}
+
+function DisplayNameImportModal({ onClose }: { onClose: () => void }) {
+  const [file, setFile] = useState<File | null>(null)
+  const [result, setResult] = useState<DisplayNameImportResult | null>(null)
+  const preview = useDisplayNameImport(false)
+  const commit = useDisplayNameImport(true)
+  const template = useDisplayNameTemplate()
+  const busy = preview.isPending || commit.isPending
+  const check = (selected: File) => {
+    setFile(selected)
+    setResult(null)
+    commit.reset()
+    preview.mutate(selected, { onSuccess: setResult })
+  }
+
+  return (
+    <Modal open title="นำเข้าชื่อใน PDF จาก Excel" width={900} onCancel={onClose}
+      closable={!busy} maskClosable={!busy}
+      footer={<Space>
+        <Button disabled={busy} onClick={onClose}>ปิด</Button>
+        {result && !result.committed && (
+          <Popconfirm title={`บันทึกชื่อใน PDF ${result.valid} รหัส?`}
+            description="รหัสที่มีอยู่จะถูกอัปเดตเป็นชื่อในไฟล์ รหัสอื่นจะไม่เปลี่ยน"
+            disabled={busy || result.invalid > 0 || result.valid === 0}
+            onConfirm={() => file && commit.mutate(file, { onSuccess: setResult })}
+            okText="ยืนยัน" cancelText="ยกเลิก">
+            <Button type="primary" loading={commit.isPending}
+              disabled={busy || result.invalid > 0 || result.valid === 0}>ยืนยันนำเข้า</Button>
+          </Popconfirm>
+        )}
+      </Space>}>
+      <Alert type="info" showIcon style={{ marginBottom: 16 }}
+        title="Sheet: display_names — คอลัมน์ material_code และ display_name"
+        description="หนึ่งแถวต่อรหัสวัตถุดิบ หลายรหัสใช้ชื่อเดียวกันได้ ตั้งรหัสเป็น Text เพื่อรักษาเลขศูนย์นำหน้า ระบบตรวจข้อมูลก่อนบันทึก และต้องแก้ข้อผิดพลาดทั้งหมดก่อนยืนยัน ไม่มีผลต่อต้นทุน" />
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Button icon={<DownloadOutlined />} loading={template.isPending} onClick={() => template.mutate()}>
+          ดาวน์โหลด Template
+        </Button>
+        <Upload accept=".xlsx" maxCount={1} showUploadList={false} disabled={busy}
+          beforeUpload={(selected) => { check(selected); return false }}>
+          <Button icon={<UploadOutlined />} loading={preview.isPending}>เลือกไฟล์ Excel</Button>
+        </Upload>
+        {file && <Typography.Text>{file.name}</Typography.Text>}
+      </Space>
+      <ErrorAlert error={preview.error ?? commit.error ?? template.error} />
+      {result && <>
+        <Space style={{ marginBottom: 12 }}>
+          <Tag>ทั้งหมด {result.total}</Tag>
+          <Tag color="green">{result.committed ? 'บันทึกแล้ว' : 'พร้อมนำเข้า'} {result.valid}</Tag>
+          {result.invalid > 0 && <Tag color="red">ข้อผิดพลาด {result.invalid}</Tag>}
+        </Space>
+        <Table rowKey="row" size="small" dataSource={result.items}
+          pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: 750 }}
+          columns={[
+            { title: 'แถว', dataIndex: 'row', width: 60 },
+            { title: 'รหัสวัตถุดิบ', dataIndex: 'material_code' },
+            { title: 'ชื่อในระบบ', dataIndex: 'material_name' },
+            { title: 'ชื่อใน PDF เดิม', dataIndex: 'previous_name' },
+            { title: 'ชื่อใน PDF ใหม่', dataIndex: 'display_name' },
+            { title: 'ผลตรวจ', dataIndex: 'errors', render: (errors: string[]) =>
+              errors.length ? <Typography.Text type="danger">{errors.join(' · ')}</Typography.Text>
+                : <Tag color="green">{result.committed ? 'บันทึกแล้ว' : 'พร้อม'}</Tag> },
+          ]} />
+      </>}
+    </Modal>
   )
 }
 
