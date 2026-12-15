@@ -2259,8 +2259,9 @@ class POSScraper(BaseScraper):
             raise RuntimeError("Stock-only request failed:\n" + "\n".join(failures))
         return imported
     
-    async def import_order_template(self, max_concurrency: int = 4) -> tuple[dict[str, list[dict]], dict[str, str]]:
-        """Scrape the POS order templates.
+    async def import_order_template(self, max_concurrency: int = 4, template_types: list[str] | None = None
+                                    ) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        """Scrape the POS order templates (all, or only `template_types`).
 
         Returns ({orderfrom: [{material_code, material_name, material_unit, pos_document_id, line_no}]},
         {orderfrom: error}) so templates that loaded can be saved even if another one failed.
@@ -2305,12 +2306,18 @@ class POSScraper(BaseScraper):
                     for document_id in document_id_list:
                         await page.goto(template_url.format(mapping['document_type_id'], document_id))
                         rows = await page.evaluate("""() => {
+                        const documentNumber = document.querySelector('input#txtTemplateCode').value;
                         const content = document.querySelector('div#responseText table tbody');
                         if (!content) return null;
                         
+                        if (documentNumber === 'CK00010' || documentNumber === 'MK00001') {
+                            indexArray = [2, 3, 6];
+                        } else {
+                            indexArray = [2, 3, 5];
+                        }
                         const dataRows = Array.from(content.querySelectorAll('tr:not([id])')).map(row => {
                             return Array.from(row.querySelectorAll('td'))
-                                .filter((cell, index) => [2, 3, 5].includes(index))
+                                .filter((cell, index) => indexArray.includes(index))
                                 .map(cell => cell.innerText.trim())
                         });
                         return dataRows;
@@ -2321,7 +2328,7 @@ class POSScraper(BaseScraper):
                         start = len(items)
                         items.extend(
                             {'material_code': row[0], 'material_name': row[1], 'material_unit': row[2],
-                             'pos_document_id': document_id, 'line_no': start + index + 1}
+                            'pos_document_id': document_id, 'line_no': start + index + 1}
                             for index, row in enumerate(r for r in rows if len(r) >= 3 and r[0])
                         )
                 finally:
@@ -2334,9 +2341,13 @@ class POSScraper(BaseScraper):
             current_dt.isoformat(),
         )
         
+        unknown = sorted(set(template_types or []) - ORDER_TEMPLATE_MAPPING.keys())
+        if unknown:
+            raise ValueError(f"Invalid template type: {', '.join(unknown)}")
+        
         self.page = await self.login()
         
-        template_types = list(ORDER_TEMPLATE_MAPPING.keys())
+        template_types = [t for t in ORDER_TEMPLATE_MAPPING if not template_types or t in template_types]
         results = await asyncio.gather(
             *(import_template(template_type, sem) for template_type in template_types),
             return_exceptions=True,

@@ -1,14 +1,25 @@
-"""Daily POS order template sync: python -m app.jobs.pos_order_template_job
+"""Daily POS order template sync (ck, store, market, weekly) for cron.
 
-Each template (ck, store, market, weekly) is rewritten only when its content hash changed.
-Templates that loaded are saved even if another failed; the job then exits non-zero.
+Each template is rewritten only when its content hash changed, so cron can rerun it safely.
+Templates that loaded are saved even if another failed; the job then exits 1 (0 when all succeeded).
+
+Usage:
+  python -m app.jobs.pos_order_template_job
+  python -m app.jobs.pos_order_template_job --template ck --template weekly --concurrency 2
+  python -m app.jobs.pos_order_template_job --dry-run      # scrape and log counts, do not save
+
+crontab (daily 05:30 server time; use absolute paths, cron has a minimal PATH):
+  30 5 * * * cd /path/to/backend && /path/to/venv/bin/python -m app.jobs.pos_order_template_job >> logs/pos_order_template_cron.log 2>&1
+Job log: backend/logs/pos_order_template_job.log; the cron log only catches output before logging starts.
 """
 
+import argparse
 import asyncio
 import logging
 from time import perf_counter
 
 from app.logging_config import configure_logging
+from app.services.order_templates import POS_ORDERFROMS
 
 logger = logging.getLogger("app.jobs.pos_order_template_job")
 
@@ -34,17 +45,23 @@ def save_templates(templates: dict[str, list[dict]]) -> dict[str, str]:
     return failures
 
 
-async def main(headless: bool = False, import_location: str = "inventory"):
+async def main(headless: bool = True, import_location: str = "inventory", template_types: list[str] | None = None,
+               max_concurrency: int = 4, dry_run: bool = False):
     log_path = configure_logging(log_file="pos_order_template_job.log")
     started = perf_counter()
-    logger.info("POS order template job started headless=%s log_file=%s", headless, log_path)
+    logger.info("POS order template job started templates=%s concurrency=%d dry_run=%s headless=%s log_file=%s",
+                ",".join(template_types or POS_ORDERFROMS), max_concurrency, dry_run, headless, log_path)
     scraper = None
     try:
         from app.engines.pos_scraper import POSScraper
 
         scraper = POSScraper(headless=headless, import_location=import_location)
-        templates, failures = await scraper.import_order_template()
-        if templates:
+        templates, failures = await scraper.import_order_template(
+            max_concurrency=max_concurrency, template_types=template_types)
+        if dry_run:
+            for orderfrom, rows in templates.items():
+                logger.info("Dry run: order template %s rows=%d (not saved)", orderfrom, len(rows))
+        elif templates:
             failures.update(await asyncio.to_thread(save_templates, templates))
         if failures:
             raise RuntimeError("Order templates not loaded: " + "; ".join(f"{k}={v}" for k, v in failures.items()))
@@ -61,5 +78,23 @@ async def main(headless: bool = False, import_location: str = "inventory"):
     logger.info("POS order template job completed elapsed_seconds=%.3f", perf_counter() - started)
 
 
+def cli(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Sync POS order templates (saved only when a template changed).")
+    parser.add_argument("--template", action="append", choices=POS_ORDERFROMS, dest="templates",
+                        help="Template to sync; repeat for several (default: all)")
+    parser.add_argument("--concurrency", type=int, choices=range(1, 5), metavar="N", default=4,
+                        help="Templates scraped at once (1-4, default: 4)")
+    parser.add_argument("--dry-run", action="store_true", help="Scrape and log row counts without saving")
+    parser.add_argument("--headed", action="store_true", help="Show the browser (debugging; not for cron)")
+    args = parser.parse_args(argv)
+    templates = list(dict.fromkeys(args.templates)) if args.templates else None
+    try:
+        asyncio.run(main(headless=not args.headed, template_types=templates,
+                         max_concurrency=args.concurrency, dry_run=args.dry_run))
+    except Exception:
+        # Already logged with traceback; a non-zero exit lets cron/monitoring detect the failure.
+        raise SystemExit(1)
+
+
 if __name__ == "__main__":
-    asyncio.run(main(headless=True))
+    cli()

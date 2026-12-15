@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -74,6 +74,25 @@ class OrderTemplateRepositoryTests(unittest.TestCase):
                   if call.args[0].startswith("INSERT INTO order_template_changes")]
         self.assertEqual(sorted(logged), ["ADDED", "REMOVED", "UPDATED"])
         self.assertTrue(statements[-1].startswith("INSERT INTO order_template_sync"))
+
+
+class OrderTemplateJobCliTests(unittest.TestCase):
+    def test_cli_passes_options_and_exits_non_zero_on_failure(self):
+        from app.jobs import pos_order_template_job as job
+
+        with patch.object(job, "main", AsyncMock()) as main:
+            job.cli(["--template", "weekly", "--template", "ck", "--template", "ck", "--concurrency", "2", "--dry-run"])
+        main.assert_awaited_once_with(headless=True, template_types=["weekly", "ck"], max_concurrency=2, dry_run=True)
+        with patch.object(job, "main", AsyncMock()) as main:
+            job.cli([])
+        main.assert_awaited_once_with(headless=True, template_types=None, max_concurrency=4, dry_run=False)
+        with patch.object(job, "main", AsyncMock(side_effect=RuntimeError("POS down"))), \
+                self.assertRaises(SystemExit) as exited:
+            job.cli([])
+        self.assertEqual(exited.exception.code, 1)
+        with patch("sys.stderr"), self.assertRaises(SystemExit) as exited:
+            job.cli(["--template", "supplier"])
+        self.assertEqual(exited.exception.code, 2)
 
 
 class OrderTemplateApiTests(unittest.TestCase):
