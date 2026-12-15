@@ -1,6 +1,7 @@
 """Daily POS order template sync (ck, store, market, weekly) for cron.
 
-Each template is rewritten only when its content hash changed, so cron can rerun it safely.
+Each template is rewritten only when its content hash changed, so cron can rerun it safely. Every run then
+upserts material_order_from_monthly for the current Bangkok month (rows are updated, never deleted).
 Templates that loaded are saved even if another failed; the job then exits 1 (0 when all succeeded).
 
 Usage:
@@ -42,6 +43,10 @@ def save_templates(templates: dict[str, list[dict]]) -> dict[str, str]:
             logger.info("Order template %s %s items=%s added=%s removed=%s updated=%s", orderfrom,
                         "changed" if result["changed"] else "unchanged", result["item_count"],
                         result["added"], result["removed"], result["updated"])
+        # Every run, so a new month gets its rows even when no template changed.
+        with repository.transaction():
+            count = repository.upsert_monthly()
+        logger.info("Monthly orderfrom upserted rowcount=%d", count)
     return failures
 
 
@@ -61,7 +66,7 @@ async def main(headless: bool = True, import_location: str = "inventory", templa
         if dry_run:
             for orderfrom, rows in templates.items():
                 logger.info("Dry run: order template %s rows=%d (not saved)", orderfrom, len(rows))
-        elif templates:
+        else:
             failures.update(await asyncio.to_thread(save_templates, templates))
         if failures:
             raise RuntimeError("Order templates not loaded: " + "; ".join(f"{k}={v}" for k, v in failures.items()))

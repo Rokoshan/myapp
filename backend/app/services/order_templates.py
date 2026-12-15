@@ -6,11 +6,18 @@ SHA-256 of its normalized items changes. Supplier items are maintained by portal
 
 import hashlib
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 POS_ORDERFROMS = ("ck", "store", "market", "weekly")
 SUPPLIER = "supplier"
 ORDERFROMS = (*POS_ORDERFROMS, SUPPLIER)
 COMPARED = ("material_name", "material_unit", "pos_document_id")
+
+
+def bangkok_month() -> tuple[int, int]:
+    today = datetime.now(ZoneInfo("Asia/Bangkok")).date()
+    return today.year, today.month
 
 
 def _text(value) -> str | None:

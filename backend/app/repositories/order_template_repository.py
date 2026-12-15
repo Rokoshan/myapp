@@ -1,10 +1,15 @@
 """MySQL access for order templates: which template (orderfrom) each material is ordered from."""
 
+import logging
+
+from mysql.connector import Error as MySQLError
+
 from app.repositories.recipe_repository import RecipeRepository
 from app.services.order_templates import (
-    COMPARED, ORDERFROMS, POS_ORDERFROMS, SUPPLIER, content_hash, diff_items, normalize_items,
+    COMPARED, ORDERFROMS, POS_ORDERFROMS, SUPPLIER, bangkok_month, content_hash, diff_items, normalize_items,
 )
 
+logger = logging.getLogger(__name__)
 SYNC_USER = "pos-sync"
 _ORDER = "FIELD(orderfrom, " + ", ".join(f"'{name}'" for name in ORDERFROMS) + ")"
 
@@ -77,8 +82,39 @@ CREATE_TABLES = (
     " updated_by VARCHAR(64) NULL,"
     " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
     ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    "CREATE TABLE IF NOT EXISTS material_order_from_monthly ("
+    " year SMALLINT UNSIGNED NOT NULL,"
+    " month TINYINT UNSIGNED NOT NULL,"
+    " material_code VARCHAR(100) NOT NULL,"
+    " material_name VARCHAR(255) NULL,"
+    " material_unit VARCHAR(50) NULL,"
+    " orderfrom VARCHAR(20) NULL,"
+    " orderfrom_status VARCHAR(10) NOT NULL,"
+    " orderfrom_options VARCHAR(100) NULL,"
+    " first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+    " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+    " PRIMARY KEY (year, month, material_code),"
+    " KEY idx_material_order_from_monthly_material (material_code)"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 )
 CREATE_VIEW = "CREATE OR REPLACE VIEW material_order_from AS " + MATERIAL_ORDER_FROM_SQL
+# Each document line with the orderfrom of its material in the document's month (NULL when not snapshotted).
+CREATE_DOCUMENT_VIEW = (
+    "CREATE OR REPLACE VIEW document_transactions_order_from AS"
+    " SELECT d.*, s.orderfrom, s.orderfrom_status, s.orderfrom_options"
+    " FROM document_transactions d LEFT JOIN material_order_from_monthly s"
+    " ON s.year = YEAR(d.document_date) AND s.month = MONTH(d.document_date) AND s.material_code = d.material_code"
+)
+# Upsert, never delete: a material removed from every template mid-month keeps its row for that month, and
+# unchanged rows are not rewritten (updated_at only moves when a value changes).
+UPSERT_MONTHLY_SQL = (
+    "INSERT INTO material_order_from_monthly (year, month, material_code, material_name, material_unit, orderfrom,"
+    " orderfrom_status, orderfrom_options) SELECT %s, %s, m.material_code, m.material_name, m.material_unit,"
+    f" m.orderfrom, m.orderfrom_status, m.orderfrom_options FROM ({MATERIAL_ORDER_FROM_SQL}) m"
+    " ON DUPLICATE KEY UPDATE material_name = VALUES(material_name), material_unit = VALUES(material_unit),"
+    " orderfrom = VALUES(orderfrom), orderfrom_status = VALUES(orderfrom_status),"
+    " orderfrom_options = VALUES(orderfrom_options)"
+)
 ITEM_COLUMNS = "material_code, material_name, material_unit, pos_document_id, line_no"
 
 
@@ -90,7 +126,23 @@ class OrderTemplateRepository(RecipeRepository):
             return
         for statement in (*CREATE_TABLES, CREATE_VIEW):
             self._execute(statement)
+        try:
+            self._execute(CREATE_DOCUMENT_VIEW)
+        except MySQLError:
+            logger.warning("View document_transactions_order_from not created (document_transactions missing?)",
+                           exc_info=True)
         OrderTemplateRepository._tables_ready = True
+
+    def upsert_monthly(self, year: int | None = None, month: int | None = None) -> int:
+        """Upsert the month's (default: current Bangkok month) orderfrom per material; returns MySQL rowcount.
+
+        Does not commit: call inside transaction().
+        """
+        if year is None or month is None:
+            year, month = bangkok_month()
+        self.ensure_tables()
+        _, count = self._execute(UPSERT_MONTHLY_SQL, (year, month))
+        return count
 
     # --- writes --------------------------------------------------------------------------------
 
@@ -171,6 +223,7 @@ class OrderTemplateRepository(RecipeRepository):
                 elif any(before.get(key) != item.get(key) for key in COMPARED):
                     updated += 1
                     self._log(SUPPLIER, "UPDATED", before, item, username)
+            self.upsert_monthly()
         return {"added": added, "updated": updated}
 
     def delete_supplier_item(self, material_code: str, username: str) -> bool:
@@ -183,6 +236,7 @@ class OrderTemplateRepository(RecipeRepository):
             self._execute("DELETE FROM order_template_items WHERE orderfrom = %s AND material_code = %s",
                           (SUPPLIER, material_code))
             self._log(SUPPLIER, "REMOVED", before, None, username)
+            self.upsert_monthly()
         return True
 
     def set_source(self, material_code: str, orderfrom: str, username: str) -> bool:
@@ -196,6 +250,7 @@ class OrderTemplateRepository(RecipeRepository):
                 "INSERT INTO material_order_sources (material_code, orderfrom, updated_by) VALUES (%s, %s, %s) "
                 "ON DUPLICATE KEY UPDATE orderfrom = VALUES(orderfrom), updated_by = VALUES(updated_by), "
                 "updated_at = CURRENT_TIMESTAMP", (material_code, orderfrom, username))
+            self.upsert_monthly()
         return True
 
     def clear_source(self, material_code: str) -> bool:
@@ -203,6 +258,8 @@ class OrderTemplateRepository(RecipeRepository):
         with self.transaction():
             _, count = self._execute("DELETE FROM material_order_sources WHERE material_code = %s",
                                      (material_code,))
+            if count:
+                self.upsert_monthly()
         return count > 0
 
     # --- reads ---------------------------------------------------------------------------------
@@ -222,6 +279,14 @@ class OrderTemplateRepository(RecipeRepository):
         """Same rows as the material_order_from view (used by Excel Power Query)."""
         self.ensure_tables()
         return self._all(f"SELECT * FROM ({MATERIAL_ORDER_FROM_SQL}) m ORDER BY material_code")
+
+    def monthly(self, year: int, month: int | None = None) -> list[dict]:
+        self.ensure_tables()
+        return self._all(
+            "SELECT year, month, material_code, material_name, material_unit, orderfrom, orderfrom_status, "
+            "orderfrom_options, first_seen_at, updated_at FROM material_order_from_monthly WHERE year = %s"
+            + (" AND month = %s" if month else "") + " ORDER BY year, month, material_code",
+            (year, month) if month else (year,))
 
     def list_changes(self, limit: int) -> list[dict]:
         self.ensure_tables()

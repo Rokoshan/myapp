@@ -75,6 +75,30 @@ class OrderTemplateRepositoryTests(unittest.TestCase):
         self.assertEqual(sorted(logged), ["ADDED", "REMOVED", "UPDATED"])
         self.assertTrue(statements[-1].startswith("INSERT INTO order_template_sync"))
 
+    def test_admin_source_change_upserts_current_month_in_same_transaction(self):
+        self.repo._one = MagicMock(return_value={"found": 1})
+        with patch("app.repositories.order_template_repository.bangkok_month", return_value=(2026, 12)):
+            self.assertTrue(self.repo.set_source("A", "market", "admin"))
+        sql, params = self.repo._execute.call_args.args
+        self.assertTrue(sql.startswith("INSERT INTO material_order_from_monthly"))
+        self.assertIn("ON DUPLICATE KEY UPDATE", sql)
+        self.assertEqual(params, (2026, 12))
+        self.repo._execute.reset_mock(return_value=True)
+        self.repo._execute.return_value = (0, 0)
+        self.assertFalse(self.repo.clear_source("A"))
+        self.assertEqual(self.repo._execute.call_count, 1)
+
+    def test_job_upserts_month_even_when_nothing_scraped(self):
+        from app.jobs import pos_order_template_job as job
+
+        repo = MagicMock()
+        repo.upsert_monthly.return_value = 0
+        with patch("app.repositories.recipe_repository.open_connection", MagicMock()), \
+                patch("app.repositories.order_template_repository.OrderTemplateRepository", lambda _: repo):
+            self.assertEqual(job.save_templates({}), {})
+        repo.transaction.assert_called_once()
+        repo.upsert_monthly.assert_called_once_with()
+
 
 class OrderTemplateJobCliTests(unittest.TestCase):
     def test_cli_passes_options_and_exits_non_zero_on_failure(self):
@@ -178,6 +202,23 @@ class OrderTemplateApiTests(unittest.TestCase):
             response = self.client.get("/api/v1/material-order-from", headers={"X-API-Key": "sales-key"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), [{"material_code": "A", "orderfrom": "ck", "selected_at": None}])
+
+    def test_monthly_power_query_endpoint(self):
+        from datetime import datetime
+
+        repo = MagicMock()
+        stamp = datetime(2026, 12, 1, 3, 0)
+        repo.monthly.return_value = [{"year": 2026, "month": 11, "material_code": "A", "orderfrom": "store",
+                                      "first_seen_at": stamp, "updated_at": stamp}]
+        with patch.dict(os.environ, {"SALES_API_KEY": "sales-key"}), \
+                patch("app.repositories.recipe_repository.open_connection", MagicMock()), \
+                patch("app.repositories.order_template_repository.OrderTemplateRepository", lambda _: repo):
+            self.assertEqual(self.client.get("/api/v1/material-order-from/monthly?year=2026").status_code, 401)
+            response = self.client.get("/api/v1/material-order-from/monthly", params={"year": 2026, "month": 11},
+                                       headers={"X-API-Key": "sales-key"})
+        self.assertEqual(response.status_code, 200, response.text)
+        repo.monthly.assert_called_once_with(2026, 11)
+        self.assertEqual(response.json()[0]["updated_at"], "2026-12-01T03:00:00")
 
 
 if __name__ == "__main__":

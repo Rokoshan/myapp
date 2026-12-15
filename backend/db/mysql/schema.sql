@@ -305,6 +305,30 @@ FROM (SELECT material_code,
 LEFT JOIN material_order_sources s ON s.material_code = g.material_code
 LEFT JOIN order_template_items c ON c.material_code = s.material_code AND c.orderfrom = s.orderfrom;
 
+-- orderfrom per material per month (Bangkok). Upserted daily for the current month by the job and on admin edits;
+-- rows are never deleted, so a closed month keeps the last value it had in that month.
+CREATE TABLE IF NOT EXISTS material_order_from_monthly (
+    year SMALLINT UNSIGNED NOT NULL,
+    month TINYINT UNSIGNED NOT NULL,
+    material_code VARCHAR(100) NOT NULL,
+    material_name VARCHAR(255) NULL,
+    material_unit VARCHAR(50) NULL,
+    orderfrom VARCHAR(20) NULL,
+    orderfrom_status VARCHAR(10) NOT NULL,
+    orderfrom_options VARCHAR(100) NULL,
+    first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (year, month, material_code),
+    KEY idx_material_order_from_monthly_material (material_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Document lines with the orderfrom of their material in the document's month (NULL when not snapshotted).
+CREATE OR REPLACE VIEW document_transactions_order_from AS
+SELECT d.*, s.orderfrom, s.orderfrom_status, s.orderfrom_options
+FROM document_transactions d
+LEFT JOIN material_order_from_monthly s
+  ON s.year = YEAR(d.document_date) AND s.month = MONTH(d.document_date) AND s.material_code = d.material_code;
+
 CREATE TABLE IF NOT EXISTS ending_template (
     material_code VARCHAR(15) NOT NULL,
     material_name VARCHAR(255) NOT NULL,

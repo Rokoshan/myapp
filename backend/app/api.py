@@ -28,7 +28,8 @@ Promotion set menus (read food_cost.view, write recipes.edit; scope.branch): /ap
 Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
 Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-branches; see app/weekly_orders_api.py.
 Order templates (portal admin): /api/v1/order-templates; see app/order_template_api.py.
-Power Query: /api/v1/material-order-from (X-API-Key) lists each material's orderfrom (ck/store/market/weekly/supplier).
+Power Query: /api/v1/material-order-from (X-API-Key) lists each material's orderfrom (ck/store/market/weekly/supplier);
+/api/v1/material-order-from/monthly?year=&month= returns the monthly snapshot.
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
 /api/v1/recipe-lookups; see app/recipe_api.py and docs/recipe-costing/README.md.
 """
@@ -550,6 +551,23 @@ def material_order_from(response: Response):
         rows = OrderTemplateRepository(connection).materials()
     response.headers["Cache-Control"] = "no-store"
     return [{**row, "selected_at": row["selected_at"].isoformat() if row["selected_at"] else None}
+            for row in rows]
+
+
+@app.get("/api/v1/material-order-from/monthly", dependencies=[Depends(require_api_key)])
+def material_order_from_monthly(response: Response, year: Annotated[int, Query(ge=2000, le=9999)],
+                                month: Annotated[int | None, Query(ge=1, le=12)] = None):
+    """Monthly orderfrom per material (one year, or one month); merge with documents on year, month, material_code.
+
+    Rows are upserted daily for the current month, so a closed month keeps its last value. Times are UTC.
+    """
+    from app.repositories.order_template_repository import OrderTemplateRepository
+    from app.repositories.recipe_repository import open_connection
+
+    with open_connection() as connection:
+        rows = OrderTemplateRepository(connection).monthly(year, month)
+    response.headers["Cache-Control"] = "no-store"
+    return [{**row, "first_seen_at": row["first_seen_at"].isoformat(), "updated_at": row["updated_at"].isoformat()}
             for row in rows]
 
 
