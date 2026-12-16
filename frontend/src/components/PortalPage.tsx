@@ -10,6 +10,7 @@ export function PortalPage() {
     { title: 'Material Cost', subtitle: 'ราคาวัตถุดิบ', description: 'ดูประวัติราคาต่อหน่วยรายเดือน เลือกวัตถุดิบทั้งหมดหรือเฉพาะรายการ', path: '/material-cost', icon: <LineChartOutlined />, allowed: user?.permissions.includes('material_cost.view') },
     { title: 'Ingredients', subtitle: 'จัดการวัตถุดิบ · Admin', description: 'เพิ่มวัตถุดิบ บันทึกราคา นำเข้า Excel และจัดการหน่วยสินค้า', path: '/ingredients', icon: <ExperimentOutlined />, allowed: user?.admin },
     { title: 'Food Cost', subtitle: 'ต้นทุนอาหาร', description: 'ต้นทุนสูตรครัวกลาง และ Food Cost % ของเมนูสาขาแยกตามหมวดหมู่', path: '/food-cost', icon: <PieChartOutlined />, allowed: user?.permissions.includes('food_cost.view') },
+    { title: 'ยอดเบิกวัตถุดิบ', subtitle: 'เทียบยอดเบิกกับยอดขาย', description: 'ดูมูลค่าเบิกจาก Central Kitchen และ Branch แยกตาม Order From และ CostType', path: '/withdrawals', icon: <LineChartOutlined />, allowed: user?.permissions.includes('food_cost.view') },
     ...(user?.admin ? [{ title: 'Order From', subtitle: 'แหล่งสั่งวัตถุดิบ · Admin', description: 'Template สั่งของ CK / Store / Market / Weekly จาก POS และรายการ Supplier พร้อมเลือกแหล่งสั่ง', path: '/order-templates', icon: <ShoppingCartOutlined />, allowed: true }] : []),
     ...(user?.admin ? [{ title: 'Users', subtitle: 'ผู้ใช้และสิทธิ์ · Admin', description: 'เพิ่มผู้ใช้ กำหนดสิทธิ์ และขอบเขตข้อมูลครัวกลาง / สาขา', path: '/users', icon: <TeamOutlined />, allowed: true }] : []),
   ]

@@ -287,6 +287,16 @@ CREATE TABLE IF NOT EXISTS material_order_sources (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Manual source for a document material that has no order template.
+CREATE TABLE IF NOT EXISTS material_order_manual_sources (
+    material_code VARCHAR(100) NOT NULL PRIMARY KEY,
+    material_name VARCHAR(255) NULL,
+    material_unit VARCHAR(50) NULL,
+    orderfrom VARCHAR(20) NOT NULL,
+    updated_by VARCHAR(64) NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- One row per material for Excel Power Query (same SQL as OrderTemplateRepository.materials).
 CREATE OR REPLACE VIEW material_order_from AS
 SELECT g.material_code,
@@ -303,7 +313,12 @@ FROM (SELECT material_code,
              GROUP_CONCAT(orderfrom ORDER BY FIELD(orderfrom, 'ck', 'store', 'market', 'weekly', 'supplier') SEPARATOR ',') AS orderfrom_options
       FROM order_template_items GROUP BY material_code) g
 LEFT JOIN material_order_sources s ON s.material_code = g.material_code
-LEFT JOIN order_template_items c ON c.material_code = s.material_code AND c.orderfrom = s.orderfrom;
+LEFT JOIN order_template_items c ON c.material_code = s.material_code AND c.orderfrom = s.orderfrom
+UNION ALL
+SELECT m.material_code, m.material_name, m.material_unit, m.orderfrom, 'MANUAL',
+       1, m.orderfrom, m.orderfrom, m.updated_by, m.updated_at
+FROM material_order_manual_sources m
+WHERE NOT EXISTS (SELECT 1 FROM order_template_items t WHERE t.material_code = m.material_code);
 
 -- orderfrom per material per month (Bangkok). Upserted daily for the current month by the job and on admin edits;
 -- rows are never deleted, so a closed month keeps the last value it had in that month.

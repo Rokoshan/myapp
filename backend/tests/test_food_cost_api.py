@@ -43,6 +43,7 @@ class FoodCostApiTests(unittest.TestCase):
         self.repo.set_component_rows.return_value = []
         self.ingredients = MagicMock()
         for target, value in (("open_connection", MagicMock()), ("FoodCostRepository", lambda _: self.repo),
+                              ("OrderTemplateRepository", lambda _: MagicMock()),
                               ("_ingredients", lambda: self.ingredients),
                               ("thai_today", lambda: date(2026, 12, 5))):
             patcher = patch(f"app.food_cost_api.{target}", value)
@@ -66,12 +67,111 @@ class FoodCostApiTests(unittest.TestCase):
     def test_permission_and_scope_required(self):
         self.login("nofood")
         self.assertEqual(self.client.get("/api/v1/food-cost/central-kitchen").status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH").status_code, 403)
         self.client.cookies.clear()
         self.login("ck")
         self.assertEqual(self.client.get("/api/v1/food-cost/branch").status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH").status_code, 403)
         self.repo.recipe_costs.return_value = []
         self.repo.document_units.return_value = []
         self.assertEqual(self.client.get("/api/v1/food-cost/central-kitchen").status_code, 200)
+
+    def test_withdrawal_report_groups_by_orderfrom_and_cost_type_and_compares_net_sales(self):
+        self.repo.monthly_withdrawals.return_value = [
+            {"scope": "CENTRAL_KITCHEN", "branch": "Central Kitchen", "material_code": "CK1",
+             "material_name": "ซอส", "material_unit": "กก.", "orderfrom": "ck", "quantity": Decimal("2"),
+             "withdrawal_amount": Decimal("30"), "line_count": 1},
+            {"scope": "BRANCH", "branch": "Terminal 21", "material_code": "BR1",
+             "material_name": "ชา", "material_unit": "ถุง", "orderfrom": "supplier", "quantity": Decimal("4"),
+             "withdrawal_amount": Decimal("80"), "line_count": 2},
+        ]
+        self.repo.monthly_net_sales_by_branch.return_value = [
+            {"branch_key": "7", "net_sales": Decimal("1000")}]
+        self.ingredients.find_cost_types.return_value = {"CK1": "Food", "BR1": "Beverage"}
+        headers = self.login("both")
+
+        central = self.client.get(
+            "/api/v1/food-cost/withdrawals?scope=CENTRAL_KITCHEN&year=2026&month=11", headers=headers)
+        self.assertEqual(central.status_code, 200, central.text)
+        central_body = central.json()
+        self.assertEqual((central_body["withdrawal_amount"], central_body["sales_net"],
+                          central_body["withdrawal_percent"]), ("30", "1000", "3"))
+        self.assertEqual(central_body["groups"][0]["orderfrom"], "ck")
+        self.assertEqual(central_body["groups"][0]["cost_types"][0]["cost_type"], "Food")
+        self.repo.monthly_net_sales_by_branch.assert_called_with(date(2026, 11, 1), date(2026, 12, 1), ["7"])
+
+        branch = self.client.get(
+            "/api/v1/food-cost/withdrawals?scope=BRANCH&year=2026&month=11&shop=7", headers=headers)
+        self.assertEqual(branch.status_code, 200, branch.text)
+        branch_body = branch.json()
+        self.assertEqual((branch_body["withdrawal_amount"], branch_body["sales_net"],
+                          branch_body["withdrawal_percent"]), ("80", "1000", "8"))
+        self.assertEqual(branch_body["groups"][0]["cost_types"][0]["cost_type"], "Beverage")
+        self.assertEqual(branch_body["branches"][0]["branch_key"], "7")
+        self.assertEqual(branch_body["branch_total"]["withdrawal_amount"], "80")
+        self.ingredients.find_cost_types.assert_called_with(["BR1", "CK1"])
+
+    def test_withdrawal_shares_use_report_and_source_totals_separately(self):
+        self.repo.monthly_withdrawals.return_value = [
+            {"scope": "CENTRAL_KITCHEN", "material_code": code, "material_unit": "kg",
+             "orderfrom": source, "withdrawal_amount": Decimal(amount), "quantity": Decimal(1), "line_count": 1}
+            for code, source, amount in [("A", "ck", 30), ("B", "ck", 10), ("C", None, 60)]]
+        self.repo.monthly_net_sales_by_branch.return_value = [{"branch_key": "7", "net_sales": Decimal(200)}]
+        self.ingredients.find_cost_types.return_value = {"A": "Food", "B": "Beverage", "C": "Food"}
+        self.login("both")
+        url = "/api/v1/food-cost/withdrawals?scope=CENTRAL_KITCHEN"
+        body = self.client.get(url).json()
+        ck, unknown = body["groups"]
+        food = next(group for group in ck["cost_types"] if group["cost_type"] == "Food")
+        self.assertEqual((ck["share_of_total"], unknown["share_of_total"]), ("40", "60"))
+        self.assertEqual((food["share_of_total"], food["share_of_source"]), ("30", "75"))
+        self.assertEqual(body["cost_type_totals"][1],
+                         {"cost_type": "Food", "withdrawal_amount": "90", "share_of_total": "90"})
+        self.repo.monthly_withdrawals.return_value[2]["withdrawal_amount"] = Decimal(-40)
+        body = self.client.get(url).json()
+        self.assertIsNone(body["groups"][0]["share_of_total"])
+        self.assertIsNone(body["cost_type_totals"][1]["share_of_total"])
+
+    def test_withdrawal_report_requires_year_and_month_together(self):
+        self.login("both")
+        self.assertEqual(
+            self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH&year=2026").status_code, 422)
+
+    def test_withdrawals_combine_same_material_across_branches_with_daily_details(self):
+        self.repo.sales_shops.return_value.append(
+            {"branch_key": "8", "short_name": "SI", "branch": "Silom", "branch_thai": None})
+        self.repo.monthly_withdrawals.return_value = [
+            {"scope": "BRANCH", "branch": branch, "document_date": day, "destination": None,
+             "material_code": "M1", "material_name": "Tea", "material_unit": "kg",
+             "orderfrom": "market", "quantity": Decimal(qty), "withdrawal_amount": Decimal(amount), "line_count": 1}
+            for branch, day, qty, amount in [
+                ("Terminal 21", date(2026, 12, 1), "2", "20"),
+                ("Silom", date(2026, 12, 2), "3", "30")]]
+        self.repo.monthly_net_sales_by_branch.return_value = [
+            {"branch_key": "7", "net_sales": Decimal("100")}, {"branch_key": "8", "net_sales": Decimal("200")}]
+        self.ingredients.find_cost_types.return_value = {"M1": "Food"}
+        self.login("both")
+        body = self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH&year=2026&month=12").json()
+        items = body["groups"][0]["cost_types"][0]["items"]
+        self.assertEqual((len(items), body["item_count"], items[0]["quantity"], items[0]["withdrawal_amount"]),
+                         (1, 1, "5", "50"))
+        self.assertEqual(items[0]["details"], [
+            {"date": "2026-12-01", "branch": "Terminal 21", "destination": None, "quantity": "2"},
+            {"date": "2026-12-02", "branch": "Silom", "destination": None, "quantity": "3"}])
+        selected = self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH&year=2026&month=12&shop=7").json()
+        self.assertEqual(selected["groups"][0]["cost_types"][0]["items"][0]["quantity"], "2")
+
+    def test_withdrawals_preserve_central_kitchen_transfer_destination(self):
+        self.repo.monthly_withdrawals.return_value = [
+            {"scope": "CENTRAL_KITCHEN", "branch": "Central Kitchen", "document_date": date(2026, 12, 1),
+             "destination": "Silom", "material_code": "M1", "material_name": "Sauce", "material_unit": "kg",
+             "orderfrom": "ck", "quantity": Decimal("2"), "withdrawal_amount": Decimal("20"), "line_count": 1}]
+        self.repo.monthly_net_sales_by_branch.return_value = []
+        self.ingredients.find_cost_types.return_value = {}
+        self.login("both")
+        body = self.client.get("/api/v1/food-cost/withdrawals?scope=CENTRAL_KITCHEN").json()
+        self.assertEqual(body["groups"][0]["cost_types"][0]["items"][0]["details"][0]["destination"], "Silom")
+        self.assertIsNone(body["withdrawal_percent"])
 
     def test_central_kitchen_cost_per_document_unit(self):
         self.repo.recipe_costs.return_value = [

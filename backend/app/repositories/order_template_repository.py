@@ -1,10 +1,12 @@
 """MySQL access for order templates: which template (orderfrom) each material is ordered from."""
 
 import logging
+from datetime import date
 
 from mysql.connector import Error as MySQLError
 
 from app.repositories.recipe_repository import RecipeRepository
+from app.repositories.transaction_repository import TransactionRepository
 from app.services.order_templates import (
     COMPARED, ORDERFROMS, POS_ORDERFROMS, SUPPLIER, bangkok_month, content_hash, diff_items, normalize_items,
 )
@@ -18,8 +20,8 @@ def _first(column: str) -> str:
     return f"SUBSTRING_INDEX(GROUP_CONCAT({column} ORDER BY {_ORDER} SEPARATOR '\\n'), '\\n', 1)"
 
 
-# One row per material. orderfrom is the admin's selection while that template still has the material,
-# else the only template that has it, else NULL (UNRESOLVED: several templates and no valid selection).
+# A template selection wins while valid, otherwise a sole template wins. Manual sources apply only
+# when no template contains the material; ambiguous templates without a selection remain unresolved.
 MATERIAL_ORDER_FROM_SQL = (
     "SELECT g.material_code,"
     " COALESCE(c.material_name, g.material_name) AS material_name,"
@@ -37,6 +39,10 @@ MATERIAL_ORDER_FROM_SQL = (
     " FROM order_template_items GROUP BY material_code) g"
     " LEFT JOIN material_order_sources s ON s.material_code = g.material_code"
     " LEFT JOIN order_template_items c ON c.material_code = s.material_code AND c.orderfrom = s.orderfrom"
+    " UNION ALL SELECT m.material_code, m.material_name, m.material_unit, m.orderfrom, 'MANUAL',"
+    " 1, m.orderfrom, m.orderfrom, m.updated_by, m.updated_at"
+    " FROM material_order_manual_sources m"
+    " WHERE NOT EXISTS (SELECT 1 FROM order_template_items t WHERE t.material_code = m.material_code)"
 )
 
 CREATE_TABLES = (
@@ -78,6 +84,14 @@ CREATE_TABLES = (
     ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     "CREATE TABLE IF NOT EXISTS material_order_sources ("
     " material_code VARCHAR(100) NOT NULL PRIMARY KEY,"
+    " orderfrom VARCHAR(20) NOT NULL,"
+    " updated_by VARCHAR(64) NULL,"
+    " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    "CREATE TABLE IF NOT EXISTS material_order_manual_sources ("
+    " material_code VARCHAR(100) NOT NULL PRIMARY KEY,"
+    " material_name VARCHAR(255) NULL,"
+    " material_unit VARCHAR(50) NULL,"
     " orderfrom VARCHAR(20) NOT NULL,"
     " updated_by VARCHAR(64) NULL,"
     " updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
@@ -259,6 +273,63 @@ class OrderTemplateRepository(RecipeRepository):
             _, count = self._execute("DELETE FROM material_order_sources WHERE material_code = %s",
                                      (material_code,))
             if count:
+                self.upsert_monthly()
+        return count > 0
+
+    def unresolved_document_materials(self) -> list[dict]:
+        """Unresolved materials in this year's documents, subject to carry-forward template rules."""
+        self.ensure_tables()
+        year, _ = bangkok_month()
+        return self._all(
+            "SELECT d.material_code, MAX(d.material_name) AS material_name, MAX(d.material_unit) AS material_unit,"
+            " m.orderfrom_options, COALESCE(m.orderfrom_count, 0) AS orderfrom_count"
+            " FROM document_transactions d"
+            f" LEFT JOIN ({MATERIAL_ORDER_FROM_SQL}) m ON m.material_code = d.material_code"
+            " WHERE d.document_date >= %s AND d.document_date < %s"
+            " AND m.orderfrom IS NULL AND TRIM(d.material_code) <> ''"
+            " AND (d.document_type <> %s OR EXISTS ("
+            " SELECT 1 FROM ending_template e WHERE e.material_code = d.material_code"
+            " AND e.department_template = CASE WHEN d.branch = %s THEN 'ck' ELSE 'branch' END"
+            " AND e.template_date >= LAST_DAY(d.document_date - INTERVAL 2 MONTH) + INTERVAL 1 DAY"
+            " AND e.template_date < LAST_DAY(d.document_date - INTERVAL 1 MONTH) + INTERVAL 1 DAY))"
+            " GROUP BY d.material_code, m.orderfrom_options, m.orderfrom_count ORDER BY d.material_code",
+            (date(year, 1, 1), date(year + 1, 1, 1), TransactionRepository.CARRY_FORWARD_DOCUMENT_TYPE,
+             TransactionRepository.CENTRAL_KITCHEN_BRANCH))
+
+    def set_manual_source(self, material_code: str, orderfrom: str, username: str) -> bool:
+        """Assign a document material without a template; do not overwrite a resolved template."""
+        if orderfrom not in ORDERFROMS:
+            raise ValueError(f"Unknown orderfrom: {orderfrom}")
+        self.ensure_tables()
+        with self.transaction():
+            if self._one("SELECT 1 AS found FROM order_template_items WHERE material_code = %s LIMIT 1",
+                         (material_code,)):
+                return False
+            material = self._one(
+                "SELECT MAX(material_name) AS material_name, MAX(material_unit) AS material_unit "
+                "FROM document_transactions WHERE material_code = %s HAVING COUNT(*) > 0", (material_code,))
+            if material is None:
+                return False
+            self._execute(
+                "INSERT INTO material_order_manual_sources (material_code, material_name, material_unit, "
+                "orderfrom, updated_by) VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+                "material_name = VALUES(material_name), material_unit = VALUES(material_unit), "
+                "orderfrom = VALUES(orderfrom), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP",
+                (material_code, material["material_name"], material["material_unit"], orderfrom, username))
+            self.upsert_monthly()
+        return True
+
+    def delete_manual_source(self, material_code: str) -> bool:
+        self.ensure_tables()
+        with self.transaction():
+            _, count = self._execute("DELETE FROM material_order_manual_sources WHERE material_code = %s",
+                                     (material_code,))
+            if count:
+                year, month = bangkok_month()
+                self._execute(
+                    "UPDATE material_order_from_monthly SET orderfrom = NULL, orderfrom_status = 'UNRESOLVED', "
+                    "orderfrom_options = NULL WHERE year = %s AND month = %s AND material_code = %s "
+                    "AND orderfrom_status = 'MANUAL'", (year, month, material_code))
                 self.upsert_monthly()
         return count > 0
 

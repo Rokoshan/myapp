@@ -30,7 +30,7 @@ interface Material {
   material_name: string | null
   material_unit: string | null
   orderfrom: OrderFrom | null
-  orderfrom_status: 'SELECTED' | 'SINGLE' | 'UNRESOLVED'
+  orderfrom_status: 'SELECTED' | 'SINGLE' | 'UNRESOLVED' | 'MANUAL'
   orderfrom_count: number
   orderfrom_options: string
   selected_orderfrom: OrderFrom | null
@@ -52,6 +52,13 @@ interface Change {
 }
 interface SupplierValues { material_code: string; material_name?: string; material_unit?: string; note?: string }
 interface FormValues { items: SupplierValues[] }
+interface UnresolvedMaterial {
+  material_code: string
+  material_name: string | null
+  material_unit: string | null
+  orderfrom_count: number
+  orderfrom_options: string | null
+}
 
 const PATH = '/api/v1/order-templates'
 const LABELS: Record<OrderFrom, string> = {
@@ -207,6 +214,19 @@ function MaterialsTab({ materials }: { materials: Material[] }) {
     },
     onError: (error) => message.error(errorMessage(error)),
   })
+  const manual = useMutation({
+    mutationFn: ({ code, orderfrom }: { code: string; orderfrom: OrderFrom | null }) => orderfrom
+      ? api.put<unknown>(`${PATH}/manual-sources/${encodeURIComponent(code)}`, { orderfrom })
+      : api.delete<void>(`${PATH}/manual-sources/${encodeURIComponent(code)}`),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['order-templates'] }),
+        client.invalidateQueries({ queryKey: ['withdrawal-report'] }),
+      ])
+      message.success('บันทึกแหล่งสั่งแล้ว')
+    },
+    onError: (error) => message.error(errorMessage(error)),
+  })
   const multi = materials.filter((m) => m.orderfrom_count > 1)
   const unresolved = materials.filter((m) => m.orderfrom_status === 'UNRESOLVED')
   const text = search.trim().toLowerCase()
@@ -232,10 +252,16 @@ function MaterialsTab({ materials }: { materials: Material[] }) {
           { title: 'รหัส', dataIndex: 'material_code', sorter: (a, b) => a.material_code.localeCompare(b.material_code) },
           { title: 'ชื่อวัตถุดิบ', dataIndex: 'material_name' },
           { title: 'หน่วย', dataIndex: 'material_unit' },
-          { title: 'อยู่ใน Template', key: 'options', render: (_, row) => options(row).map(orderFromTag) },
+          { title: 'อยู่ใน Template', key: 'options', render: (_, row) => row.orderfrom_status === 'MANUAL'
+            ? <Typography.Text type="secondary">กำหนดเอง (ไม่มี Template)</Typography.Text>
+            : options(row).map(orderFromTag) },
           {
             title: 'สั่งจาก (orderfrom)', key: 'orderfrom', width: 220,
-            render: (_, row) => row.orderfrom_count > 1
+            render: (_, row) => row.orderfrom_status === 'MANUAL'
+              ? <Select<OrderFrom> style={{ width: 190 }} allowClear value={row.orderfrom ?? undefined}
+                  disabled={manual.isPending} options={Object.entries(LABELS).map(([value, label]) => ({ value, label }))}
+                  onChange={(value) => manual.mutate({ code: row.material_code, orderfrom: value ?? null })} />
+              : row.orderfrom_count > 1
               ? <Select<OrderFrom> style={{ width: 190 }} allowClear placeholder="เลือกแหล่งสั่ง"
                   status={row.orderfrom_status === 'UNRESOLVED' ? 'warning' : undefined}
                   value={row.orderfrom ?? undefined} disabled={choose.isPending}
@@ -245,7 +271,7 @@ function MaterialsTab({ materials }: { materials: Material[] }) {
           },
           {
             title: 'เลือกโดย', key: 'selected',
-            render: (_, row) => row.orderfrom_status === 'SELECTED'
+            render: (_, row) => row.orderfrom_status === 'SELECTED' || row.orderfrom_status === 'MANUAL'
               ? <small>{row.selected_by} · {formatDateTime(row.selected_at)}</small>
               : row.selected_orderfrom
                 ? <Typography.Text type="warning" style={{ fontSize: 12 }}>
@@ -253,6 +279,54 @@ function MaterialsTab({ materials }: { materials: Material[] }) {
                   </Typography.Text>
                 : null,
           },
+        ]} />
+    </Space>
+  )
+}
+
+function UnresolvedTab() {
+  const { message } = App.useApp()
+  const client = useQueryClient()
+  const [search, setSearch] = useState('')
+  const query = useQuery({
+    queryKey: ['order-templates', 'unresolved'],
+    queryFn: () => api.get<{ items: UnresolvedMaterial[] }>(`${PATH}/unresolved`),
+  })
+  const choose = useMutation({
+    mutationFn: ({ row, orderfrom }: { row: UnresolvedMaterial; orderfrom: OrderFrom }) =>
+      api.put<unknown>(`${PATH}/${row.orderfrom_count ? 'sources' : 'manual-sources'}/${encodeURIComponent(row.material_code)}`,
+        { orderfrom }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['order-templates'] }),
+        client.invalidateQueries({ queryKey: ['withdrawal-report'] }),
+      ])
+      message.success('บันทึกแหล่งสั่งแล้ว')
+    },
+    onError: (error) => message.error(errorMessage(error)),
+  })
+  const text = search.trim().toLowerCase()
+  const rows = (query.data?.items ?? []).filter((row) => !text || row.material_code.toLowerCase().includes(text)
+    || (row.material_name ?? '').toLowerCase().includes(text))
+  return (
+    <Space orientation="vertical" size={16} style={{ width: '100%' }}>
+      <Alert type="info" showIcon title="วัตถุดิบในเอกสารปีนี้ที่ยังระบุแหล่งสั่งไม่ได้"
+        description="ใบยกยอดแสดงเฉพาะวัตถุดิบใน Template นับสต็อกของเดือนก่อนหน้า แยกครัวกลางและสาขา การกำหนดแหล่งสั่งมีผลตั้งแต่เดือนปัจจุบัน" />
+      <Input.Search allowClear placeholder="ค้นหารหัส / ชื่อ" style={{ width: 260 }}
+        onChange={(event) => setSearch(event.target.value)} />
+      <ErrorAlert error={query.error} />
+      <Table<UnresolvedMaterial> rowKey="material_code" dataSource={rows} loading={query.isFetching}
+        size="small" scroll={{ x: 700 }} pagination={{ pageSize: 50, hideOnSinglePage: true }}
+        columns={[
+          { title: 'รหัส', dataIndex: 'material_code' },
+          { title: 'ชื่อวัตถุดิบ', dataIndex: 'material_name' },
+          { title: 'หน่วย', dataIndex: 'material_unit' },
+          { title: 'แหล่งสั่ง', render: (_, row) => {
+            const available = row.orderfrom_count ? (row.orderfrom_options ?? '').split(',') : Object.keys(LABELS)
+            return <Select<OrderFrom> placeholder="เลือกแหล่งสั่ง" style={{ width: 200 }} disabled={choose.isPending}
+              options={available.map((value) => ({ value, label: LABELS[value as OrderFrom] ?? value }))}
+              onChange={(orderfrom) => choose.mutate({ row, orderfrom })} />
+          } },
         ]} />
     </Space>
   )
@@ -337,6 +411,7 @@ export function OrderTemplatePage() {
       {data && (
         <Card>
           <Tabs items={[
+            { key: 'unresolved', label: 'ยังไม่ระบุแหล่งสั่งจากเอกสาร', children: <UnresolvedTab /> },
             { key: 'materials', label: 'สรุปแหล่งสั่ง', children: <MaterialsTab materials={data.materials} /> },
             ...data.pos_orderfroms.map((orderfrom) => ({
               key: orderfrom, label: `${LABELS[orderfrom]} (${byTemplate[orderfrom]?.length ?? 0})`,

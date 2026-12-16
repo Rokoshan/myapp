@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from contextlib import nullcontext
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.api import app
 from app.portal_auth import save_user
 from app.repositories.order_template_repository import OrderTemplateRepository
+from app.repositories.transaction_repository import TransactionRepository
 from app.services.order_templates import content_hash, diff_items, normalize_items
 
 
@@ -88,6 +90,70 @@ class OrderTemplateRepositoryTests(unittest.TestCase):
         self.assertFalse(self.repo.clear_source("A"))
         self.assertEqual(self.repo._execute.call_count, 1)
 
+    def test_manual_source_requires_document_and_no_template_and_updates_current_month(self):
+        self.repo._one = MagicMock(side_effect=[None, {"material_name": "Rice", "material_unit": "kg"}])
+        with patch("app.repositories.order_template_repository.bangkok_month", return_value=(2026, 12)):
+            self.assertTrue(self.repo.set_manual_source("A", "market", "admin"))
+        self.assertIn("INSERT INTO material_order_manual_sources", self.repo._execute.call_args_list[0].args[0])
+        self.assertEqual(self.repo._execute.call_args_list[-1].args[1], (2026, 12))
+        self.repo._execute.reset_mock()
+        self.repo._one = MagicMock(return_value={"found": 1})
+        self.assertFalse(self.repo.set_manual_source("A", "ck", "admin"))
+        self.repo._execute.assert_not_called()
+        self.repo._one = MagicMock(side_effect=[None, None])
+        self.assertFalse(self.repo.set_manual_source("unknown", "ck", "admin"))
+
+    def test_unresolved_documents_use_current_year_and_filter_only_carry_forward_by_template(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE document_transactions "
+                   "(document_date, material_code, material_name, material_unit, document_type, branch)")
+        db.execute("CREATE TABLE sources (material_code, orderfrom, orderfrom_options, orderfrom_count)")
+        db.execute("CREATE TABLE ending_template (template_date, department_template, material_code)")
+        db.execute("INSERT INTO sources VALUES ('resolved', 'ck', 'ck', 1)")
+        carry = TransactionRepository.CARRY_FORWARD_DOCUMENT_TYPE
+        db.executemany("INSERT INTO document_transactions VALUES (?, ?, 'Material', 'kg', ?, ?)", [
+            ("2025-12-31", "old", "receipt", "Silom"),
+            ("2026-01-01", "ck-carry", carry, "Central Kitchen"),
+            ("2026-01-01", "wrong-dept", carry, "Central Kitchen"),
+            ("2026-01-01", "wrong-month", carry, "Silom"),
+            ("2026-01-01", "missing", carry, "Silom"),
+            ("2026-02-01", "branch-carry", carry, "Silom"),
+            ("2026-12-31", "receipt", "receipt", "Silom"),
+            ("2027-01-01", "next", "receipt", "Silom"),
+            ("2026-06-01", "resolved", "receipt", "Silom"),
+        ])
+        db.executemany("INSERT INTO ending_template VALUES (?, ?, ?)", [
+            ("2025-12-31", "ck", "ck-carry"),
+            ("2025-12-31", "branch", "wrong-dept"),
+            ("2026-01-01", "branch", "wrong-month"),
+            ("2026-01-01", "branch", "branch-carry"),
+            ("2026-01-20", "branch", "branch-carry"),
+        ])
+
+        def all_rows(sql, params):
+            # Adapt only MySQL date arithmetic; exercise the repository's filters and joins.
+            sql = sql.replace("LAST_DAY(d.document_date - INTERVAL 2 MONTH) + INTERVAL 1 DAY",
+                              "date(d.document_date, 'start of month', '-1 month')")
+            sql = sql.replace("LAST_DAY(d.document_date - INTERVAL 1 MONTH) + INTERVAL 1 DAY",
+                              "date(d.document_date, 'start of month')")
+            start, end, *filters = params
+            return db.execute(sql.replace("%s", "?"), (start.isoformat(), end.isoformat(), *filters)).fetchall()
+
+        self.repo._all = all_rows
+        with patch("app.repositories.order_template_repository.bangkok_month", return_value=(2026, 12)), \
+                patch("app.repositories.order_template_repository.MATERIAL_ORDER_FROM_SQL", "SELECT * FROM sources"):
+            self.assertEqual([row["material_code"] for row in self.repo.unresolved_document_materials()],
+                             ["branch-carry", "ck-carry", "receipt"])
+
+    def test_deleting_manual_source_clears_only_current_month_before_refresh(self):
+        with patch("app.repositories.order_template_repository.bangkok_month", return_value=(2026, 12)):
+            self.assertTrue(self.repo.delete_manual_source("A"))
+        self.assertEqual(self.repo._execute.call_args_list[1].args[1], (2026, 12, "A"))
+        self.assertIn("orderfrom_status = 'MANUAL'", self.repo._execute.call_args_list[1].args[0])
+        self.assertEqual(self.repo._execute.call_args_list[2].args[1], (2026, 12))
+
     def test_job_upserts_month_even_when_nothing_scraped(self):
         from app.jobs import pos_order_template_job as job
 
@@ -153,6 +219,9 @@ class OrderTemplateApiTests(unittest.TestCase):
                                     json={"items": [{"material_code": "A"}]})
         self.assertEqual(response.status_code, 403)
         self.repo.save_supplier_items.assert_not_called()
+        self.assertEqual(self.client.get("/api/v1/order-templates/unresolved").status_code, 403)
+        self.assertEqual(self.client.put("/api/v1/order-templates/manual-sources/A", headers=headers,
+                                         json={"orderfrom": "ck"}).status_code, 403)
 
     def test_supplier_bulk_save_rejects_duplicates_and_saves_all(self):
         headers = self.login("admin")
@@ -180,6 +249,20 @@ class OrderTemplateApiTests(unittest.TestCase):
         response = self.client.put("/api/v1/order-templates/sources/A", headers=headers, json={"orderfrom": "market"})
         self.assertEqual(response.status_code, 200, response.text)
         self.repo.set_source.assert_called_with("A", "market", "admin")
+
+    def test_admin_can_assign_and_remove_manual_document_source(self):
+        headers = self.login("admin")
+        self.repo.unresolved_document_materials.return_value = [{"material_code": "A", "orderfrom_count": 0}]
+        self.assertEqual(self.client.get("/api/v1/order-templates/unresolved").json()["items"][0]["material_code"], "A")
+        self.repo.set_manual_source.return_value = True
+        response = self.client.put("/api/v1/order-templates/manual-sources/A", headers=headers,
+                                   json={"orderfrom": "ck"})
+        self.assertEqual(response.status_code, 200)
+        self.repo.set_manual_source.assert_called_once_with("A", "ck", "admin")
+        self.assertEqual(self.client.put("/api/v1/order-templates/manual-sources/A", headers=headers,
+                                         json={"orderfrom": "other"}).status_code, 422)
+        self.repo.delete_manual_source.return_value = True
+        self.assertEqual(self.client.delete("/api/v1/order-templates/manual-sources/A", headers=headers).status_code, 204)
 
     def test_lookup_falls_back_to_ingredient_master_base_unit_name(self):
         self.login("admin")

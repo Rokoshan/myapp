@@ -7,6 +7,9 @@ POST   /api/v1/order-templates/supplier              {items: [{material_code, ma
 DELETE /api/v1/order-templates/supplier/{code}
 PUT    /api/v1/order-templates/sources/{code}        {orderfrom}: choose the source of a material in several templates
 DELETE /api/v1/order-templates/sources/{code}
+GET    /api/v1/order-templates/unresolved          document materials with no resolved source
+PUT    /api/v1/order-templates/manual-sources/{code} {orderfrom}: assign a material with no template
+DELETE /api/v1/order-templates/manual-sources/{code}
 POS templates are synced by python -m app.jobs.pos_order_template_job. Excel Power Query reads
 /api/v1/material-order-from (X-API-Key) or the MySQL view material_order_from.
 """
@@ -45,6 +48,37 @@ class SupplierItemsIn(BaseModel):
 
 class SourceIn(BaseModel):
     orderfrom: OrderFrom
+
+
+@router.get("/unresolved")
+def unresolved_materials(request: Request, response: Response):
+    require_permission(request, admin=True)
+    with open_connection() as connection:
+        items = OrderTemplateRepository(connection).unresolved_document_materials()
+    response.headers["Cache-Control"] = "no-store"
+    return _json({"items": items})
+
+
+@router.put("/manual-sources/{material_code}")
+def set_manual_source(request: Request, data: SourceIn,
+                      material_code: Annotated[str, Path(min_length=1, max_length=100)]):
+    user = require_permission(request, admin=True)
+    code = material_code.strip()
+    if not code:
+        raise HTTPException(422, "ต้องระบุรหัสวัตถุดิบ")
+    with open_connection() as connection:
+        if not OrderTemplateRepository(connection).set_manual_source(code, data.orderfrom, user["username"]):
+            raise HTTPException(422, "ไม่พบวัตถุดิบในเอกสาร หรือวัตถุดิบมี Template แล้ว")
+    return {"material_code": code, "orderfrom": data.orderfrom}
+
+
+@router.delete("/manual-sources/{material_code}", status_code=204)
+def delete_manual_source(request: Request, material_code: Annotated[str, Path(min_length=1, max_length=100)]):
+    require_permission(request, admin=True)
+    with open_connection() as connection:
+        if not OrderTemplateRepository(connection).delete_manual_source(material_code.strip()):
+            raise HTTPException(404, "ไม่พบรายการ")
+    return Response(status_code=204)
 
 
 @router.get("")

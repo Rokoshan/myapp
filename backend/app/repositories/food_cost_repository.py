@@ -124,3 +124,44 @@ class FoodCostRepository(SetMenuRepository):
             "SELECT branchkey AS branch_key, COALESCE(NULLIF(short_pos_branch, ''), branchkey) AS short_name, "
             "branch, branch_thai FROM shopinfo WHERE COALESCE(short_pos_branch, '') <> 'CK' "
             "ORDER BY CAST(branchkey AS UNSIGNED), branchkey")
+
+    def monthly_net_sales_by_branch(self, start: date, end: date, branch_keys: list[str]) -> list[dict]:
+        """Net sales for selling branches in [start, end)."""
+        if not branch_keys:
+            return []
+        marks = ", ".join(["%s"] * len(branch_keys))
+        return self._all(
+            "SELECT branch_key, SUM(COALESCE(net_sales, 0)) AS net_sales FROM sales_bill "
+            f"WHERE bill_date >= %s AND bill_date < %s AND branch_key IN ({marks}) GROUP BY branch_key",
+            (start, end, *branch_keys))
+
+    def monthly_withdrawals(self, start: date, end: date, scope: str) -> list[dict]:
+        """Aggregate monthly receipt/transfer lines using the matching ending-template rules."""
+        ck_direct = "(d.document_type = 'ใบรับสินค้าตรง' AND d.branch = 'Central Kitchen')"
+        ck_transfer = "(d.document_type = 'เอกสารโอนย้ายสินค้า' AND d.from_branch = 'Central Kitchen')"
+        branch_receipt = (
+            "((d.document_type IN ('ใบรับสินค้าตรง', 'ใบรับสินค้าจากสั่งซื้อ') "
+            "AND d.branch <> 'Central Kitchen') OR "
+            "(d.document_type = 'ใบรับสินค้าจากโอนถ่าย' AND d.from_branch = 'Central Kitchen'))")
+        if scope == "CENTRAL_KITCHEN":
+            scope_sql, branch_sql = "'CENTRAL_KITCHEN'", "'Central Kitchen'"
+            condition = f"({ck_direct} OR {ck_transfer})"
+            destination_sql = f"CASE WHEN {ck_transfer} THEN d.branch ELSE NULL END"
+        elif scope == "BRANCH":
+            scope_sql, branch_sql = "'BRANCH'", "d.branch"
+            condition = branch_receipt
+            destination_sql = "NULL"
+        else:
+            raise ValueError(f"Unknown withdrawal report scope: {scope}")
+        return self._all(
+            f"SELECT {scope_sql} AS scope, {branch_sql} AS branch, d.document_date, "
+            f"{destination_sql} AS destination, "
+            "d.material_code, MAX(d.material_name) AS material_name, d.material_unit, s.orderfrom, "
+            "SUM(d.qty) AS quantity, SUM(d.qty * d.material_cost) AS withdrawal_amount, COUNT(*) AS line_count "
+            "FROM document_transactions d LEFT JOIN material_order_from_monthly s "
+            "ON s.year = YEAR(d.document_date) AND s.month = MONTH(d.document_date) "
+            "AND s.material_code = d.material_code "
+            "WHERE d.document_date >= %s AND d.document_date < %s AND " + condition + " "
+            "GROUP BY branch, d.document_date, destination, d.material_code, d.material_unit, s.orderfrom "
+            "ORDER BY branch, s.orderfrom, d.material_code, d.material_unit, d.document_date, destination",
+            (start, end))

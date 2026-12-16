@@ -32,6 +32,7 @@ export function AppLayout() {
     : pathname.startsWith('/recipe-display-names') ? '/recipe-display-names'
     : pathname.startsWith('/recipe') ? '/recipes'
     : pathname.startsWith('/material-cost') ? '/material-cost'
+    : pathname.startsWith('/withdrawals') ? '/withdrawals'
     : pathname.startsWith('/food-cost') ? '/food-cost'
     : pathname.startsWith('/set-menus') ? '/set-menus'
     : pathname.startsWith('/users') ? '/users'
@@ -52,6 +53,7 @@ export function AppLayout() {
         ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipe-display-names', label: <Link to="/recipe-display-names">ชื่อใน PDF</Link> }] : []),
         ...(user?.permissions.includes('material_cost.view') ? [{ key: '/material-cost', label: <Link to="/material-cost">Material Cost</Link> }] : []),
         ...(user?.permissions.includes('food_cost.view') ? [{ key: '/food-cost', label: <Link to="/food-cost">Food Cost</Link> }] : []),
+        ...(user?.permissions.includes('food_cost.view') ? [{ key: '/withdrawals', label: <Link to="/withdrawals">ยอดเบิก</Link> }] : []),
                 ...(user?.permissions.includes('food_cost.view') && user.permissions.includes('scope.branch')
                   ? [{ key: '/set-menus', label: <Link to="/set-menus">Set Menu</Link> }] : []),
         ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">Ingredients</Link> }] : []),

@@ -146,6 +146,15 @@ class IngredientRepository:
             cursor = db[self.ingredients_collection].find({'code': {'$in': list(codes)}}, self.RECIPE_FIELDS)
             return {doc['code']: doc for doc in cursor}
 
+    def find_cost_types(self, codes: list) -> dict:
+        """{code: costType} for material report grouping."""
+        if not codes:
+            return {}
+        with self.mongo_client.get_database() as db:
+            cursor = db[self.ingredients_collection].find(
+                {'code': {'$in': list(codes)}}, {'_id': 0, 'code': 1, 'costType': 1})
+            return {doc['code']: doc.get('costType') for doc in cursor}
+
     def delete_source_prices(self, source_type: str, code: str, source_match: dict) -> int:
         """Delete every `source_type` price of code whose source also matches `source_match`."""
         query = {'source.type': source_type, 'ingredientCode': code}

@@ -16,6 +16,7 @@ import { RecipeListPage } from './features/recipes/RecipeListPage'
 import { NewVersionPage, VersionPage } from './features/recipes/VersionEditorPage'
 import { SetMenuPage } from './features/setMenus/SetMenuPage'
 import { WeeklyOrderMissingBranchesPage } from './features/weeklyOrders/WeeklyOrderMissingBranchesPage'
+import { WithdrawalReportPage } from './features/withdrawals/WithdrawalReportPage'
 
 function NotFound() {
   return (
@@ -55,6 +56,7 @@ const router = createBrowserRouter([
           ] },
           { element: <RequirePermission permission="food_cost.view" />, children: [
             { path: 'food-cost', element: <FoodCostPage /> },
+            { path: 'withdrawals', element: <WithdrawalReportPage /> },
             { path: 'set-menus', element: <SetMenuPage /> },
           ] },
           { element: <RequirePermission admin />, children: [

@@ -17,13 +17,15 @@ GET /api/v1/food-cost/branch?year=&month=&shop=: menus of the month's product sn
     unconfigured set-like menus list components_sold (quantity of each ** component on the month's bills).
 GET /api/v1/food-cost/branch-compare?year=&month=: every selling branch side by side (full name, short name,
     sold cost, sales and average food cost % overall and per group/department) plus the all-branch total.
+GET /api/v1/food-cost/withdrawals?year=&month=&scope=&shop=: monthly receipts/transfers by orderfrom and
+    MongoDB CostType, compared with net sales for Central Kitchen/all branches or the selected branch.
 Decimals are exact JSON strings.
 """
 
 from collections import defaultdict
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
@@ -31,6 +33,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from app.portal_auth import SCOPE_BRANCH, SCOPE_CK, require_permission
 from app.repositories.food_cost_repository import FoodCostRepository
 from app.repositories.ingredient_repository import IngredientRepository
+from app.repositories.order_template_repository import OrderTemplateRepository
 from app.repositories.recipe_repository import open_connection
 from app.services.recipe_costing import find_unit, quantize, to_decimal
 from app.services.recipe_service import thai_today
@@ -232,6 +235,157 @@ def central_kitchen(request: Request, response: Response):
 def _month_range(year: int, month: int) -> tuple[date, date]:
     start = date(year, month, 1)
     return start, date(year + (month == 12), month % 12 + 1, 1)
+
+
+def _withdrawal_groups(rows: list[dict], total: Decimal) -> list[dict]:
+    sources = {}
+    for row in rows:
+        source = row.get("orderfrom")
+        source_group = sources.setdefault(source, {"orderfrom": source, "withdrawal_amount": Decimal(0),
+                                                   "line_count": 0, "items": {}})
+        cost_type = row.get("cost_type")
+        type_group = source_group["items"].setdefault(
+            cost_type, {"cost_type": cost_type, "withdrawal_amount": Decimal(0), "line_count": 0, "items": {}})
+        amount = _decimal(row.get("withdrawal_amount")) or Decimal(0)
+        line_count = int(row.get("line_count") or 0)
+        quantity = _decimal(row.get("quantity")) or Decimal(0)
+        key = (row["material_code"], row.get("material_unit"))
+        item = type_group["items"].setdefault(key, {
+            "material_code": row["material_code"], "material_name": row.get("material_name"),
+            "material_unit": row.get("material_unit"), "quantity": Decimal(0),
+            "withdrawal_amount": Decimal(0), "line_count": 0, "details": [],
+        })
+        item["quantity"] += quantity
+        item["withdrawal_amount"] += amount
+        item["line_count"] += line_count
+        item["details"].append({"date": row.get("document_date"), "branch": row.get("branch"),
+                                "destination": row.get("destination"), "quantity": quantity})
+        source_group["withdrawal_amount"] += amount
+        source_group["line_count"] += line_count
+        type_group["withdrawal_amount"] += amount
+        type_group["line_count"] += line_count
+
+    def source_key(item):
+        return (item is None, item or "")
+
+    result = []
+    for source, source_group in sorted(sources.items(), key=lambda pair: source_key(pair[0])):
+        types = []
+        source_amount = source_group["withdrawal_amount"]
+        for cost_type, type_group in sorted(source_group["items"].items(),
+                                             key=lambda pair: (pair[0] is None, pair[0] or "")):
+            items = sorted(type_group["items"].values(),
+                           key=lambda item: (item["material_code"], item["material_unit"] or ""))
+            amount = type_group["withdrawal_amount"]
+            types.append({**type_group, "items": items, "share_of_total": food_cost_percent(amount, total),
+                          "share_of_source": food_cost_percent(amount, source_amount)})
+        result.append({"orderfrom": source, "withdrawal_amount": source_amount,
+                       "share_of_total": food_cost_percent(source_amount, total),
+                       "line_count": source_group["line_count"], "cost_types": types})
+    return result
+
+
+def _withdrawal_summary(rows: list[dict], sales_net: Decimal, *, breakdown: bool = True) -> dict:
+    amount = sum((_decimal(row.get("withdrawal_amount")) or Decimal(0) for row in rows), Decimal(0))
+    line_count = sum(int(row.get("line_count") or 0) for row in rows)
+    percent = (amount / sales_net * 100).quantize(Decimal("0.01"), ROUND_HALF_UP) if sales_net else None
+    summary = {"withdrawal_amount": amount, "sales_net": sales_net, "withdrawal_percent": percent,
+               "line_count": line_count, "item_count": len({(row["material_code"], row.get("material_unit"))
+                                                           for row in rows})}
+    if breakdown:
+        groups = _withdrawal_groups(rows, amount)
+        by_type = defaultdict(Decimal)
+        for group in groups:
+            for entry in group["cost_types"]:
+                by_type[entry["cost_type"]] += entry["withdrawal_amount"]
+        summary.update(groups=groups, cost_type_totals=[
+            {"cost_type": cost_type, "withdrawal_amount": value, "share_of_total": food_cost_percent(value, amount)}
+            for cost_type, value in sorted(by_type.items(), key=lambda pair: (pair[0] is None, pair[0] or ""))])
+    return summary
+
+
+def _branch_identity(branch: str | None, shops: list[dict]) -> dict:
+    key = (branch or "").strip().casefold()
+    for shop in shops:
+        aliases = (shop.get("branch_key"), shop.get("short_name"), shop.get("branch"), shop.get("branch_thai"))
+        if any(isinstance(alias, str) and alias.strip().casefold() == key for alias in aliases):
+            return {"branch_key": shop["branch_key"], "branch_name": shop.get("branch_thai") or shop.get("branch"),
+                    "short_name": shop.get("short_name")}
+    label = (branch or "").strip() or "ไม่ระบุสาขา"
+    return {"branch_key": f"unmapped:{label}", "branch_name": label, "short_name": label}
+
+
+@router.get("/withdrawals")
+def monthly_withdrawals(
+    request: Request,
+    response: Response,
+    scope: Literal["CENTRAL_KITCHEN", "BRANCH"],
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+    month: Annotated[int | None, Query(ge=1, le=12)] = None,
+    shop: Annotated[str | None, Query(description="shopinfo.branchkey; branch data only")] = None,
+):
+    """Monthly document withdrawal value by order source and MongoDB CostType, compared with net sales."""
+    permission_scope = SCOPE_CK if scope == "CENTRAL_KITCHEN" else SCOPE_BRANCH
+    _authorize(request, permission_scope)
+    if (year is None) != (month is None):
+        raise HTTPException(422, "ต้องระบุ year และ month พร้อมกัน")
+    if year is None:
+        today = thai_today()
+        year, month = today.year, today.month
+    start, end = _month_range(year, month)
+    shop = (shop or "").strip() or None
+    if scope == "CENTRAL_KITCHEN" and shop:
+        raise HTTPException(422, "shop ใช้ได้เฉพาะ scope Branch")
+
+    with open_connection() as connection:
+        OrderTemplateRepository(connection).ensure_tables()
+        repo = FoodCostRepository(connection)
+        shops = repo.sales_shops()
+        if shop and shop not in {str(item["branch_key"]) for item in shops}:
+            raise HTTPException(404, f"ไม่พบสาขา {shop}")
+        rows = repo.monthly_withdrawals(start, end, scope)
+        sales_rows = repo.monthly_net_sales_by_branch(start, end, [str(item["branch_key"]) for item in shops])
+
+    cost_types = _ingredients().find_cost_types(sorted({row["material_code"] for row in rows}))
+    for row in rows:
+        row["cost_type"] = cost_types.get(row["material_code"])
+
+    sales_by_branch = {str(row["branch_key"]): _decimal(row.get("net_sales")) or Decimal(0) for row in sales_rows}
+    if scope == "CENTRAL_KITCHEN":
+        scope_rows = [row for row in rows if row["scope"] == "CENTRAL_KITCHEN"]
+        total_sales = sum(sales_by_branch.values(), Decimal(0))
+        body = {"scope": scope, "year": year, "month": month,
+                **_withdrawal_summary(scope_rows, total_sales)}
+    else:
+        branch_rows = [row for row in rows if row["scope"] == "BRANCH"]
+        grouped = {}
+        shop_by_key = {str(item["branch_key"]): item for item in shops}
+        for row in branch_rows:
+            identity = _branch_identity(row.get("branch"), shops)
+            key = identity["branch_key"]
+            grouped.setdefault(key, {"identity": identity, "rows": []})["rows"].append(row)
+        for key, item in shop_by_key.items():
+            grouped.setdefault(key, {"identity": {"branch_key": key, "branch_name": item.get("branch_thai")
+                                                   or item.get("branch"), "short_name": item.get("short_name")},
+                                     "rows": []})
+        branches = []
+        for key, value in grouped.items():
+            summary = _withdrawal_summary(value["rows"], sales_by_branch.get(key, Decimal(0)), breakdown=False)
+            branches.append({**value["identity"], **summary})
+        branches.sort(key=lambda item: (item["branch_key"].startswith("unmapped:"),
+                                        item.get("short_name") or item["branch_key"]))
+        branch_total = _withdrawal_summary(branch_rows, sum(sales_by_branch.values(), Decimal(0)), breakdown=False)
+        selected = next((item for item in branches if item["branch_key"] == shop), None) if shop else None
+        if shop and selected is None:
+            raise HTTPException(404, f"ไม่พบสาขา {shop}")
+        display_rows = grouped[shop]["rows"] if shop else branch_rows
+        display_sales = sales_by_branch.get(shop, Decimal(0)) if shop else sum(sales_by_branch.values(), Decimal(0))
+        body = {"scope": scope, "year": year, "month": month, "shop": shop, "shops": shops,
+                "branches": branches, "branch_total": branch_total,
+                **_withdrawal_summary(display_rows, display_sales)}
+
+    response.headers["Cache-Control"] = "no-store"
+    return _json(body)
 
 
 def _group_items(items: list[dict]) -> list[dict]:
