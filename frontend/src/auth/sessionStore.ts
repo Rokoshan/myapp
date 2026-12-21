@@ -9,6 +9,8 @@ export type Permission =
   | 'food_cost.view'
   | 'scope.central_kitchen'
   | 'scope.branch'
+  | 'withdrawals.central_kitchen'
+  | 'withdrawals.branch'
 export interface PortalUser {
   username: string
   admin: boolean
@@ -42,5 +44,14 @@ export function useRecipeScopes(): RecipeType[] {
   const scopes: RecipeType[] = []
   if (permissions.includes('scope.central_kitchen')) scopes.push('CENTRAL_KITCHEN')
   if (permissions.includes('scope.branch')) scopes.push('BRANCH')
+  return scopes
+}
+export const withdrawalPermissions: Permission[] = ['withdrawals.central_kitchen', 'withdrawals.branch']
+/** Withdrawal report scopes the user may view, Central Kitchen first. */
+export function useWithdrawalScopes(): RecipeType[] {
+  const permissions = useUser()?.permissions ?? []
+  const scopes: RecipeType[] = []
+  if (permissions.includes('withdrawals.central_kitchen')) scopes.push('CENTRAL_KITCHEN')
+  if (permissions.includes('withdrawals.branch')) scopes.push('BRANCH')
   return scopes
 }

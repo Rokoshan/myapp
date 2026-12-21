@@ -136,8 +136,8 @@ class FoodCostRepository(SetMenuRepository):
             (start, end, *branch_keys))
 
     def monthly_withdrawals(self, start: date, end: date, scope: str) -> list[dict]:
-        """Aggregate monthly receipt/transfer lines using the matching ending-template rules."""
-        ck_direct = "(d.document_type = 'ใบรับสินค้าตรง' AND d.branch = 'Central Kitchen')"
+        """Aggregate withdrawal lines in [start, end). Central Kitchen counts only transfers out of Central Kitchen;
+        its direct receipts (ใบรับสินค้าตรง) are stock coming in, not withdrawals."""
         ck_transfer = "(d.document_type = 'เอกสารโอนย้ายสินค้า' AND d.from_branch = 'Central Kitchen')"
         branch_receipt = (
             "((d.document_type IN ('ใบรับสินค้าตรง', 'ใบรับสินค้าจากสั่งซื้อ') "
@@ -145,8 +145,8 @@ class FoodCostRepository(SetMenuRepository):
             "(d.document_type = 'ใบรับสินค้าจากโอนถ่าย' AND d.from_branch = 'Central Kitchen'))")
         if scope == "CENTRAL_KITCHEN":
             scope_sql, branch_sql = "'CENTRAL_KITCHEN'", "'Central Kitchen'"
-            condition = f"({ck_direct} OR {ck_transfer})"
-            destination_sql = f"CASE WHEN {ck_transfer} THEN d.branch ELSE NULL END"
+            condition = ck_transfer
+            destination_sql = "d.branch"
         elif scope == "BRANCH":
             scope_sql, branch_sql = "'BRANCH'", "d.branch"
             condition = branch_receipt

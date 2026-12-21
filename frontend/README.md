@@ -38,6 +38,7 @@ python -m app.portal_auth disable-user recipe-reader
 - `material_cost.view`: ดูประวัติราคาวัตถุดิบรายเดือน
 - `food_cost.view`: ดูหน้า Food Cost (ต้นทุนสูตรครัวกลาง / Food Cost % เมนูสาขา)
 - `scope.central_kitchen`, `scope.branch`: ขอบเขตข้อมูลสูตร/Food Cost ของครัวกลางและสาขา
+- `withdrawals.central_kitchen`, `withdrawals.branch`: ดูรายงานยอดเบิก (`/withdrawals`) ของ Central Kitchen / สาขา แยกจาก `food_cost.view` และ scope
   บัญชีที่ไม่ได้กำหนดขอบเขตใดเลย (รวมบัญชีเดิม) จะได้ทั้งสองขอบเขต
   เช่น `--permissions recipes.edit,food_cost.view,scope.branch` = เห็น/แก้เฉพาะสูตรสาขา
 - Admin ได้ทุกสิทธิ์ รวมจัดการ Ingredients และหน้า Users (เพิ่มผู้ใช้/กำหนดสิทธิ์ผ่านเว็บ); ไม่มีบัญชีหรือรหัสผ่านเริ่มต้น

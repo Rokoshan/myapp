@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import tempfile
 import time
@@ -149,6 +150,20 @@ class PortalAuthTests(unittest.TestCase):
         permissions = self.client.get("/api/v1/auth/me").json()["permissions"]
         self.assertIn("scope.central_kitchen", permissions)
         self.assertIn("scope.branch", permissions)
+
+    def test_migration_grants_withdrawal_permissions_from_food_cost_scopes(self):
+        with database() as db:
+            for username, permissions in (("viewer", ["food_cost.view", "scope.branch"]),
+                                          ("editor", ["food_cost.view"]), ("publisher", ["recipes.view"])):
+                db.execute("UPDATE users SET permissions=? WHERE username=?", (json.dumps(permissions), username))
+            db.execute("PRAGMA user_version=0")
+            db.commit()
+        with database() as db:
+            migrated = {row["username"]: json.loads(row["permissions"]) for row in db.execute("SELECT * FROM users")}
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+        self.assertEqual(migrated["viewer"], ["food_cost.view", "scope.branch", "withdrawals.branch"])
+        self.assertEqual(migrated["editor"], ["food_cost.view", "withdrawals.branch", "withdrawals.central_kitchen"])
+        self.assertEqual(migrated["publisher"], ["recipes.view"])
 
     def _real_service_dependency(self, recipes: dict, versions: dict):
         """Run the real get_recipe_service (scope check) with a fake repository."""

@@ -2,6 +2,7 @@ import { Button, Result } from 'antd'
 import { createBrowserRouter, Link, RouterProvider } from 'react-router'
 import { RequireLogin, RequirePermission, SessionLoader } from './auth/AuthRoutes'
 import { LoginPage } from './auth/LoginPage'
+import { withdrawalPermissions } from './auth/sessionStore'
 import { AppLayout } from './components/AppLayout'
 import { PortalPage } from './components/PortalPage'
 import { UsersPage } from './features/admin/UsersPage'
@@ -56,8 +57,10 @@ const router = createBrowserRouter([
           ] },
           { element: <RequirePermission permission="food_cost.view" />, children: [
             { path: 'food-cost', element: <FoodCostPage /> },
-            { path: 'withdrawals', element: <WithdrawalReportPage /> },
             { path: 'set-menus', element: <SetMenuPage /> },
+          ] },
+          { element: <RequirePermission permission={withdrawalPermissions} />, children: [
+            { path: 'withdrawals', element: <WithdrawalReportPage /> },
           ] },
           { element: <RequirePermission admin />, children: [
             { path: 'ingredients', element: <IngredientAdminPage /> },

@@ -24,8 +24,13 @@ SESSION_SECONDS = 8 * 60 * 60
 SCOPE_CK = "scope.central_kitchen"
 SCOPE_BRANCH = "scope.branch"
 SCOPES = {SCOPE_CK: "CENTRAL_KITCHEN", SCOPE_BRANCH: "BRANCH"}
+WITHDRAWALS_CK = "withdrawals.central_kitchen"
+WITHDRAWALS_BRANCH = "withdrawals.branch"
+# Withdrawal report permissions by report scope; independent of food_cost.view and the data scopes.
+WITHDRAWAL_PERMISSIONS = {"CENTRAL_KITCHEN": WITHDRAWALS_CK, "BRANCH": WITHDRAWALS_BRANCH}
 PERMISSIONS = {"recipes.view", "recipes.edit", "recipes.publish", "material_cost.view", "food_cost.view",
-               *SCOPES}
+               *SCOPES, *WITHDRAWAL_PERMISSIONS.values()}
+SCHEMA_VERSION = 1
 
 
 def with_default_scopes(values: set[str]) -> set[str]:
@@ -70,7 +75,24 @@ def database():
                 bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, until INTEGER NOT NULL
             );
         """)
+        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            migrate(db)
         yield db
+
+
+def migrate(db):
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+        # Withdrawal reports used to require food_cost.view plus the data scope; keep that access.
+        for row in db.execute("SELECT username, permissions FROM users").fetchall():
+            values = set(json.loads(row["permissions"]))
+            if "food_cost.view" in values:
+                values |= {WITHDRAWAL_PERMISSIONS[SCOPES[scope]]
+                           for scope in with_default_scopes(values) & SCOPES.keys()}
+                db.execute("UPDATE users SET permissions=? WHERE username=?",
+                           (json.dumps(sorted(values)), row["username"]))
+    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    db.commit()
 
 
 def password_hash(password: str, salt: str | None = None) -> str:

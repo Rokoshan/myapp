@@ -17,31 +17,38 @@ GET /api/v1/food-cost/branch?year=&month=&shop=: menus of the month's product sn
     unconfigured set-like menus list components_sold (quantity of each ** component on the month's bills).
 GET /api/v1/food-cost/branch-compare?year=&month=: every selling branch side by side (full name, short name,
     sold cost, sales and average food cost % overall and per group/department) plus the all-branch total.
-GET /api/v1/food-cost/withdrawals?year=&month=&scope=&shop=: monthly receipts/transfers by orderfrom and
-    MongoDB CostType, compared with net sales for Central Kitchen/all branches or the selected branch.
+GET /api/v1/food-cost/withdrawals: receipts/transfers by orderfrom and MongoDB CostType, compared with
+    net sales for a month or a Branch date range (permission withdrawals.central_kitchen or
+    withdrawals.branch for the requested scope; food_cost.view and data scopes are not required).
+GET /api/v1/food-cost/withdrawals.pdf: summary for the same period by order source or CostType.
 Decimals are exact JSON strings.
 """
 
+import logging
 from collections import defaultdict
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.portal_auth import SCOPE_BRANCH, SCOPE_CK, require_permission
+from app.portal_auth import SCOPE_BRANCH, SCOPE_CK, WITHDRAWAL_PERMISSIONS, require_permission
 from app.repositories.food_cost_repository import FoodCostRepository
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.order_template_repository import OrderTemplateRepository
 from app.repositories.recipe_repository import open_connection
 from app.services.recipe_costing import find_unit, quantize, to_decimal
 from app.services.recipe_service import thai_today
+from app.services.report_pdf import render_report_pdf
 from app.services.set_menu_cost import (
     actual_cost, component_prices, link_components, recipe_cost_map, standard_cost,
 )
 
 router = APIRouter(prefix="/api/v1/food-cost", tags=["food-cost"])
+logger = logging.getLogger(__name__)
 NOT_IN_CATALOG = "ไม่อยู่ในรายการสินค้า"
 MATERIAL_PREFIX = "BH"
 _mongo_client = None
@@ -51,6 +58,12 @@ def _authorize(request: Request, scope: str) -> None:
     user = require_permission(request, "food_cost.view")
     if scope not in user["permissions"]:
         raise HTTPException(403, "ไม่มีสิทธิ์เข้าถึงข้อมูลของ" + ("ครัวกลาง" if scope == SCOPE_CK else "สาขา"))
+
+
+def _authorize_withdrawals(request: Request, scope: Literal["CENTRAL_KITCHEN", "BRANCH"]) -> None:
+    user = require_permission(request)
+    if WITHDRAWAL_PERMISSIONS[scope] not in user["permissions"]:
+        raise HTTPException(403, "ไม่มีสิทธิ์ดูยอดเบิกของ" + ("ครัวกลาง" if scope == "CENTRAL_KITCHEN" else "สาขา"))
 
 
 ProductCode = Annotated[str, Path(min_length=1, max_length=100)]
@@ -237,7 +250,7 @@ def _month_range(year: int, month: int) -> tuple[date, date]:
     return start, date(year + (month == 12), month % 12 + 1, 1)
 
 
-def _withdrawal_groups(rows: list[dict], total: Decimal) -> list[dict]:
+def _withdrawal_groups(rows: list[dict], total: Decimal, sales_net: Decimal) -> list[dict]:
     sources = {}
     for row in rows:
         source = row.get("orderfrom")
@@ -278,28 +291,44 @@ def _withdrawal_groups(rows: list[dict], total: Decimal) -> list[dict]:
                            key=lambda item: (item["material_code"], item["material_unit"] or ""))
             amount = type_group["withdrawal_amount"]
             types.append({**type_group, "items": items, "share_of_total": food_cost_percent(amount, total),
-                          "share_of_source": food_cost_percent(amount, source_amount)})
+                          "share_of_source": food_cost_percent(amount, source_amount),
+                          "share_of_sales": food_cost_percent(amount, sales_net)})
         result.append({"orderfrom": source, "withdrawal_amount": source_amount,
                        "share_of_total": food_cost_percent(source_amount, total),
+                       "share_of_sales": food_cost_percent(source_amount, sales_net),
                        "line_count": source_group["line_count"], "cost_types": types})
     return result
 
 
-def _withdrawal_summary(rows: list[dict], sales_net: Decimal, *, breakdown: bool = True) -> dict:
+WithdrawalDimension = Literal["source", "cost_type"]
+
+
+def _withdrawal_summary(
+    rows: list[dict], sales_net: Decimal, *, breakdown: bool = True, dimension: WithdrawalDimension | None = None,
+) -> dict:
     amount = sum((_decimal(row.get("withdrawal_amount")) or Decimal(0) for row in rows), Decimal(0))
     line_count = sum(int(row.get("line_count") or 0) for row in rows)
     percent = (amount / sales_net * 100).quantize(Decimal("0.01"), ROUND_HALF_UP) if sales_net else None
     summary = {"withdrawal_amount": amount, "sales_net": sales_net, "withdrawal_percent": percent,
                "line_count": line_count, "item_count": len({(row["material_code"], row.get("material_unit"))
                                                            for row in rows})}
-    if breakdown:
-        groups = _withdrawal_groups(rows, amount)
+    if dimension:
+        field = "orderfrom" if dimension == "source" else "cost_type"
+        totals = defaultdict(Decimal)
+        for row in rows:
+            totals[row.get(field)] += _decimal(row.get("withdrawal_amount")) or Decimal(0)
+        summary["dimension_totals"] = [
+            (label, value, food_cost_percent(value, amount), food_cost_percent(value, sales_net))
+            for label, value in sorted(totals.items(), key=lambda pair: (pair[0] is None, pair[0] or ""))]
+    elif breakdown:
+        groups = _withdrawal_groups(rows, amount, sales_net)
         by_type = defaultdict(Decimal)
         for group in groups:
             for entry in group["cost_types"]:
                 by_type[entry["cost_type"]] += entry["withdrawal_amount"]
         summary.update(groups=groups, cost_type_totals=[
-            {"cost_type": cost_type, "withdrawal_amount": value, "share_of_total": food_cost_percent(value, amount)}
+            {"cost_type": cost_type, "withdrawal_amount": value, "share_of_total": food_cost_percent(value, amount),
+             "share_of_sales": food_cost_percent(value, sales_net)}
             for cost_type, value in sorted(by_type.items(), key=lambda pair: (pair[0] is None, pair[0] or ""))])
     return summary
 
@@ -315,24 +344,49 @@ def _branch_identity(branch: str | None, shops: list[dict]) -> dict:
     return {"branch_key": f"unmapped:{label}", "branch_name": label, "short_name": label}
 
 
-@router.get("/withdrawals")
-def monthly_withdrawals(
+@dataclass(frozen=True)
+class WithdrawalPeriod:
+    scope: Literal["CENTRAL_KITCHEN", "BRANCH"]
+    start_date: date
+    end_date: date  # Inclusive
+    year: int | None = None
+    month: int | None = None
+
+
+def _withdrawal_period(
     request: Request,
-    response: Response,
     scope: Literal["CENTRAL_KITCHEN", "BRANCH"],
     year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
     month: Annotated[int | None, Query(ge=1, le=12)] = None,
-    shop: Annotated[str | None, Query(description="shopinfo.branchkey; branch data only")] = None,
-):
-    """Monthly document withdrawal value by order source and MongoDB CostType, compared with net sales."""
-    permission_scope = SCOPE_CK if scope == "CENTRAL_KITCHEN" else SCOPE_BRANCH
-    _authorize(request, permission_scope)
+    start_date: Annotated[date | None, Query(description="Inclusive start date; Branch only")] = None,
+    end_date: Annotated[date | None, Query(description="Inclusive end date; Branch only")] = None,
+) -> WithdrawalPeriod:
+    _authorize_withdrawals(request, scope)
+    if start_date is not None or end_date is not None:
+        if scope != "BRANCH" or year is not None or month is not None:
+            raise HTTPException(422, "ช่วงวันใช้ได้เฉพาะ Branch และใช้ร่วมกับ year หรือ month ไม่ได้")
+        if start_date is None or end_date is None:
+            raise HTTPException(422, "ต้องระบุ start_date และ end_date พร้อมกัน")
+        if start_date > end_date or end_date == date.max:
+            raise HTTPException(422, "ช่วงวันที่ไม่ถูกต้อง")
+        return WithdrawalPeriod(scope, start_date, end_date)
     if (year is None) != (month is None):
         raise HTTPException(422, "ต้องระบุ year และ month พร้อมกัน")
-    if year is None:
+    if year is None or month is None:
         today = thai_today()
         year, month = today.year, today.month
     start, end = _month_range(year, month)
+    return WithdrawalPeriod(scope, start, end - timedelta(days=1), year, month)
+
+
+WithdrawalPeriodQuery = Annotated[WithdrawalPeriod, Depends(_withdrawal_period)]
+
+
+def _withdrawal_report(
+    period: WithdrawalPeriod, *, shop: str | None = None, dimension: WithdrawalDimension | None = None,
+) -> dict:
+    scope = period.scope
+    start, end = period.start_date, period.end_date + timedelta(days=1)
     shop = (shop or "").strip() or None
     if scope == "CENTRAL_KITCHEN" and shop:
         raise HTTPException(422, "shop ใช้ได้เฉพาะ scope Branch")
@@ -346,16 +400,18 @@ def monthly_withdrawals(
         rows = repo.monthly_withdrawals(start, end, scope)
         sales_rows = repo.monthly_net_sales_by_branch(start, end, [str(item["branch_key"]) for item in shops])
 
-    cost_types = _ingredients().find_cost_types(sorted({row["material_code"] for row in rows}))
-    for row in rows:
-        row["cost_type"] = cost_types.get(row["material_code"])
+    if dimension != "source":
+        cost_types = _ingredients().find_cost_types(sorted({row["material_code"] for row in rows}))
+        for row in rows:
+            row["cost_type"] = cost_types.get(row["material_code"])
 
     sales_by_branch = {str(row["branch_key"]): _decimal(row.get("net_sales")) or Decimal(0) for row in sales_rows}
+    period_fields = {"scope": scope, "year": period.year, "month": period.month,
+                     "start_date": period.start_date, "end_date": period.end_date}
+    total_sales = sum(sales_by_branch.values(), Decimal(0))
     if scope == "CENTRAL_KITCHEN":
         scope_rows = [row for row in rows if row["scope"] == "CENTRAL_KITCHEN"]
-        total_sales = sum(sales_by_branch.values(), Decimal(0))
-        body = {"scope": scope, "year": year, "month": month,
-                **_withdrawal_summary(scope_rows, total_sales)}
+        return {**period_fields, **_withdrawal_summary(scope_rows, total_sales, dimension=dimension)}
     else:
         branch_rows = [row for row in rows if row["scope"] == "BRANCH"]
         grouped = {}
@@ -370,22 +426,83 @@ def monthly_withdrawals(
                                      "rows": []})
         branches = []
         for key, value in grouped.items():
-            summary = _withdrawal_summary(value["rows"], sales_by_branch.get(key, Decimal(0)), breakdown=False)
+            summary = _withdrawal_summary(value["rows"], sales_by_branch.get(key, Decimal(0)),
+                                          breakdown=False, dimension=dimension)
             branches.append({**value["identity"], **summary})
         branches.sort(key=lambda item: (item["branch_key"].startswith("unmapped:"),
                                         item.get("short_name") or item["branch_key"]))
-        branch_total = _withdrawal_summary(branch_rows, sum(sales_by_branch.values(), Decimal(0)), breakdown=False)
+        if dimension:
+            return {**period_fields, "branches": branches,
+                    **_withdrawal_summary(branch_rows, total_sales, dimension=dimension)}
+        branch_total = _withdrawal_summary(branch_rows, total_sales, breakdown=False)
         selected = next((item for item in branches if item["branch_key"] == shop), None) if shop else None
         if shop and selected is None:
             raise HTTPException(404, f"ไม่พบสาขา {shop}")
         display_rows = grouped[shop]["rows"] if shop else branch_rows
-        display_sales = sales_by_branch.get(shop, Decimal(0)) if shop else sum(sales_by_branch.values(), Decimal(0))
-        body = {"scope": scope, "year": year, "month": month, "shop": shop, "shops": shops,
+        display_sales = sales_by_branch.get(shop, Decimal(0)) if shop else total_sales
+        return {**period_fields, "shop": shop, "shops": shops,
                 "branches": branches, "branch_total": branch_total,
                 **_withdrawal_summary(display_rows, display_sales)}
 
+
+@router.get("/withdrawals")
+def withdrawals(
+    response: Response,
+    period: WithdrawalPeriodQuery,
+    shop: Annotated[str | None, Query(description="shopinfo.branchkey; branch data only")] = None,
+):
+    body = _withdrawal_report(period, shop=shop)
     response.headers["Cache-Control"] = "no-store"
     return _json(body)
+
+
+def _pdf_number(value: Decimal | None, suffix: str = "") -> str:
+    return "-" if value is None else f"{value:,.2f}{suffix}"
+
+
+@router.get("/withdrawals.pdf", response_class=Response,
+            responses={200: {"content": {"application/pdf": {}}}})
+def withdrawals_pdf(period: WithdrawalPeriodQuery, dimension: WithdrawalDimension):
+    report = _withdrawal_report(period, dimension=dimension)
+    is_branch = period.scope == "BRANCH"
+    scope_label = "สาขา" if is_branch else "ครัวกลาง"
+    dimension_label = "แหล่งสั่ง" if dimension == "source" else "CostType"
+    total_label = "รวมทุกสาขา" if is_branch else "รวมครัวกลาง"
+    start, end = period.start_date, period.end_date
+    date_range = f"{start:%d/%m}/{start.year + 543} - {end:%d/%m}/{end.year + 543}"
+    summary = (
+        f"ช่วงวันที่ {date_range} (พ.ศ.)\n"
+        f"{total_label}: มูลค่าเบิก {_pdf_number(report['withdrawal_amount'])} บาท · "
+        f"ยอดขายสุทธิ {_pdf_number(report['sales_net'])} บาท · "
+        f"เบิกเทียบยอดขาย {_pdf_number(report['withdrawal_percent'], '%')}"
+    )
+    headers = [dimension_label, "มูลค่าเบิก (บาท)", "% ของยอดเบิก", "% ของยอดขายสุทธิ"]
+    unspecified_label = "ไม่ระบุแหล่งสั่ง" if dimension == "source" else "ไม่ระบุ CostType"
+
+    def breakdown_rows(data: dict) -> list:
+        return [(label or unspecified_label, _pdf_number(amount),
+                 _pdf_number(share, "%"), _pdf_number(sales_share, "%"))
+                for label, amount, share, sales_share in data["dimension_totals"]]
+
+    sections = [(f"{total_label}ตาม{dimension_label}", headers, breakdown_rows(report))]
+    if is_branch:
+        branches = [(branch["branch_name"] or branch["short_name"] or branch["branch_key"], branch)
+                    for branch in report["branches"]]
+        sections.append(("สรุปแยกรายสาขา", ["สาขา", "มูลค่าเบิก (บาท)", "ยอดขายสุทธิ (บาท)", "% เบิกต่อยอดขาย"],
+                         [(name, _pdf_number(branch["withdrawal_amount"]), _pdf_number(branch["sales_net"]),
+                           _pdf_number(branch["withdrawal_percent"], "%")) for name, branch in branches]))
+        sections.extend((name, headers, breakdown_rows(branch)) for name, branch in branches
+                        if branch["dimension_totals"])
+
+    try:
+        pdf = render_report_pdf(f"รายงานยอดเบิกวัตถุดิบ{scope_label}ตาม{dimension_label}", summary, sections)
+    except (PlaywrightError, TimeoutError) as exc:
+        logger.exception("Withdrawal PDF rendering failed scope=%s start=%s end=%s", period.scope, start, end)
+        raise HTTPException(500, "สร้างรายงาน PDF ไม่สำเร็จ") from exc
+    filename = f"withdrawals-{period.scope.lower()}-{start}-{end}-{dimension}.pdf"
+    return Response(pdf, media_type="application/pdf", headers={
+        "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{filename}"',
+    })
 
 
 def _group_items(items: list[dict]) -> list[dict]:

@@ -31,7 +31,8 @@ class FoodCostApiTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.password = "test-password-only-123"
-        save_user("both", self.password, False, ["food_cost.view"])
+        save_user("both", self.password, False,
+                  ["food_cost.view", "withdrawals.central_kitchen", "withdrawals.branch"])
         save_user("ck", self.password, False, ["food_cost.view", "scope.central_kitchen"])
         save_user("nofood", self.password, False, ["recipes.view"])
         self.repo = MagicMock()
@@ -54,7 +55,8 @@ class FoodCostApiTests(unittest.TestCase):
             patcher = patch(f"app.set_menu_api.{target}", value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        save_user("editor", self.password, False, ["food_cost.view", "recipes.edit", "scope.branch"])
+        save_user("editor", self.password, False,
+                  ["food_cost.view", "recipes.edit", "scope.branch", "withdrawals.branch"])
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
@@ -72,9 +74,25 @@ class FoodCostApiTests(unittest.TestCase):
         self.login("ck")
         self.assertEqual(self.client.get("/api/v1/food-cost/branch").status_code, 403)
         self.assertEqual(self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH").status_code, 403)
+        self.assertEqual(self.client.get(
+            "/api/v1/food-cost/withdrawals.pdf?scope=BRANCH&dimension=source").status_code, 403)
         self.repo.recipe_costs.return_value = []
         self.repo.document_units.return_value = []
         self.assertEqual(self.client.get("/api/v1/food-cost/central-kitchen").status_code, 200)
+
+    def test_withdrawal_permissions_are_per_scope_and_independent_of_food_cost(self):
+        save_user("branchwd", self.password, False, ["withdrawals.branch", "scope.central_kitchen"])
+        self.repo.monthly_withdrawals.return_value = []
+        self.repo.monthly_net_sales_by_branch.return_value = []
+        self.login("branchwd")
+        self.assertEqual(self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH").status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/food-cost/withdrawals?scope=CENTRAL_KITCHEN").status_code, 403)
+        self.assertEqual(self.client.get(
+            "/api/v1/food-cost/withdrawals.pdf?scope=CENTRAL_KITCHEN&dimension=source").status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/food-cost/branch").status_code, 403)
+        self.client.cookies.clear()
+        self.login("ck")
+        self.assertEqual(self.client.get("/api/v1/food-cost/withdrawals?scope=CENTRAL_KITCHEN").status_code, 403)
 
     def test_withdrawal_report_groups_by_orderfrom_and_cost_type_and_compares_net_sales(self):
         self.repo.monthly_withdrawals.return_value = [
@@ -124,9 +142,12 @@ class FoodCostApiTests(unittest.TestCase):
         ck, unknown = body["groups"]
         food = next(group for group in ck["cost_types"] if group["cost_type"] == "Food")
         self.assertEqual((ck["share_of_total"], unknown["share_of_total"]), ("40", "60"))
-        self.assertEqual((food["share_of_total"], food["share_of_source"]), ("30", "75"))
+        self.assertEqual((food["share_of_total"], food["share_of_source"], food["share_of_sales"]),
+                         ("30", "75", "15"))
+        self.assertEqual((ck["share_of_sales"], unknown["share_of_sales"]), ("20", "30"))
         self.assertEqual(body["cost_type_totals"][1],
-                         {"cost_type": "Food", "withdrawal_amount": "90", "share_of_total": "90"})
+                         {"cost_type": "Food", "withdrawal_amount": "90", "share_of_total": "90",
+                          "share_of_sales": "45"})
         self.repo.monthly_withdrawals.return_value[2]["withdrawal_amount"] = Decimal(-40)
         body = self.client.get(url).json()
         self.assertIsNone(body["groups"][0]["share_of_total"])
@@ -136,6 +157,68 @@ class FoodCostApiTests(unittest.TestCase):
         self.login("both")
         self.assertEqual(
             self.client.get("/api/v1/food-cost/withdrawals?scope=BRANCH&year=2026").status_code, 422)
+
+    def test_branch_date_range_includes_end_date_for_withdrawals_and_sales(self):
+        self.login("both")
+        body = self.client.get(
+            "/api/v1/food-cost/withdrawals?scope=BRANCH&start_date=2026-11-28&end_date=2026-12-10&shop=7")
+        self.assertEqual(body.status_code, 200, body.text)
+        self.assertEqual((body.json()["start_date"], body.json()["end_date"], body.json()["shop"]),
+                         ("2026-11-28", "2026-12-10", "7"))
+        self.repo.monthly_withdrawals.assert_called_once_with(date(2026, 11, 28), date(2026, 12, 11), "BRANCH")
+        self.repo.monthly_net_sales_by_branch.assert_called_once_with(date(2026, 11, 28), date(2026, 12, 11), ["7"])
+
+    def test_withdrawal_report_rejects_invalid_date_ranges(self):
+        self.login("both")
+        path = "/api/v1/food-cost/withdrawals"
+        for params in (
+            "scope=BRANCH&start_date=2026-12-01",
+            "scope=BRANCH&start_date=2026-12-10&end_date=2026-12-01",
+            "scope=BRANCH&start_date=2026-12-01&end_date=2026-12-10&year=2026&month=12",
+            "scope=CENTRAL_KITCHEN&start_date=2026-12-01&end_date=2026-12-10",
+        ):
+            with self.subTest(params=params):
+                self.assertEqual(self.client.get(f"{path}?{params}").status_code, 422)
+        self.repo.monthly_withdrawals.assert_not_called()
+
+    def test_branch_pdf_groups_same_day_totals_by_requested_dimension(self):
+        self.repo.sales_shops.return_value.append(
+            {"branch_key": "8", "short_name": "SI", "branch": "Silom", "branch_thai": "สีลม"})
+        self.repo.monthly_withdrawals.return_value = [
+            {"scope": "BRANCH", "branch": branch, "material_code": code, "material_unit": "kg",
+             "orderfrom": source, "withdrawal_amount": Decimal(amount), "quantity": Decimal(1), "line_count": 1}
+            for branch, code, source, amount in [
+                ("Terminal 21", "A", "market", 20), ("Terminal 21", "B", None, 10), ("Silom", "A", "ck", 30)]]
+        self.repo.monthly_net_sales_by_branch.return_value = [
+            {"branch_key": "7", "net_sales": Decimal(100)}, {"branch_key": "8", "net_sales": Decimal(200)}]
+        self.ingredients.find_cost_types.return_value = {"A": "Food"}
+        self.login("editor")
+        for dimension, labels in (("source", ["ck", "market", "ไม่ระบุแหล่งสั่ง"]),
+                                  ("cost_type", ["Food", "ไม่ระบุ CostType"])):
+            with self.subTest(dimension=dimension), \
+                    patch("app.food_cost_api.render_report_pdf", return_value=b"%PDF") as render:
+                response = self.client.get("/api/v1/food-cost/withdrawals.pdf", params={
+                    "scope": "BRANCH", "dimension": dimension,
+                    "start_date": "2026-12-10", "end_date": "2026-12-10",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.headers["content-type"], "application/pdf")
+                self.assertEqual(response.headers["content-disposition"],
+                                 f'attachment; filename="withdrawals-branch-2026-12-10-2026-12-10-{dimension}.pdf"')
+                self.assertEqual(response.content, b"%PDF")
+                _, summary, sections = render.call_args.args
+                self.assertIn("10/12/2569 - 10/12/2569", summary)
+                self.assertIn("มูลค่าเบิก 60.00 บาท", summary)
+                self.assertEqual([row[0] for row in sections[0][2]], labels)
+                self.assertEqual(sections[0][2][0][1], "30.00" if dimension == "source" else "50.00")
+                self.assertEqual(sections[1][2], [
+                    ("สีลม", "30.00", "200.00", "15.00%"), ("Terminal 21", "30.00", "100.00", "30.00%")])
+                self.assertEqual(sections[2][2][0], (
+                    "ck" if dimension == "source" else "Food", "30.00", "100.00%", "15.00%"))
+                self.assertEqual(sections[3][2][0], (
+                    "market" if dimension == "source" else "Food", "20.00", "66.67%", "20.00%"))
+        self.repo.monthly_withdrawals.assert_called_with(date(2026, 12, 10), date(2026, 12, 11), "BRANCH")
+        self.ingredients.find_cost_types.assert_called_once_with(["A", "B"])
 
     def test_withdrawals_combine_same_material_across_branches_with_daily_details(self):
         self.repo.sales_shops.return_value.append(
@@ -172,6 +255,14 @@ class FoodCostApiTests(unittest.TestCase):
         body = self.client.get("/api/v1/food-cost/withdrawals?scope=CENTRAL_KITCHEN").json()
         self.assertEqual(body["groups"][0]["cost_types"][0]["items"][0]["details"][0]["destination"], "Silom")
         self.assertIsNone(body["withdrawal_percent"])
+
+    def test_central_kitchen_withdrawals_exclude_direct_receipts(self):
+        repo = FoodCostRepository.__new__(FoodCostRepository)
+        repo._all = MagicMock(return_value=[])
+        repo.monthly_withdrawals(date(2026, 12, 1), date(2027, 1, 1), "CENTRAL_KITCHEN")
+        sql = repo._all.call_args.args[0]
+        self.assertNotIn("ใบรับสินค้าตรง", sql)
+        self.assertIn("เอกสารโอนย้ายสินค้า", sql)
 
     def test_central_kitchen_cost_per_document_unit(self):
         self.repo.recipe_costs.return_value = [

@@ -1,13 +1,27 @@
-import { useQuery } from '@tanstack/react-query'
+import { DownloadOutlined } from '@ant-design/icons'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Alert, Button, Card, Collapse, DatePicker, Empty, Flex, Popover, Radio, Segmented, Space, Statistic, Table, Tag, theme, Typography } from 'antd'
+import thaiPickerLocale from 'antd/es/date-picker/locale/th_TH'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
+import buddhistEra from 'dayjs/plugin/buddhistEra'
 import { useState } from 'react'
 import { api } from '../../api/client'
-import { useRecipeScopes } from '../../auth/sessionStore'
+import { useWithdrawalScopes } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { ScopeToggle } from '../../components/ScopeToggle'
 import { formatDate, formatMoney, formatQuantity } from '../../lib/format'
+
+dayjs.extend(buddhistEra)
+
+const buddhistPickerLocale = {
+  ...thaiPickerLocale,
+  lang: { ...thaiPickerLocale.lang, yearFormat: 'BBBB', cellYearFormat: 'BBBB', monthBeforeYear: true },
+}
+
+type WithdrawalScope = 'CENTRAL_KITCHEN' | 'BRANCH'
+type WithdrawalPeriod = { year: number; month: number } | { start_date: string; end_date: string }
+type PdfDimension = 'source' | 'cost_type'
 
 interface WithdrawalDetail {
   date: string
@@ -29,6 +43,7 @@ interface CostTypeTotal {
   cost_type: string | null
   withdrawal_amount: string
   share_of_total: string | null
+  share_of_sales: string | null
 }
 interface CostTypeGroup extends CostTypeTotal {
   share_of_source: string | null
@@ -39,6 +54,7 @@ interface OrderFromGroup {
   orderfrom: string | null
   withdrawal_amount: string
   share_of_total: string | null
+  share_of_sales: string | null
   line_count: number
   cost_types: CostTypeGroup[]
 }
@@ -61,9 +77,9 @@ interface Shop {
   branch_thai: string | null
 }
 interface WithdrawalResponse extends WithdrawalSummary {
-  scope: 'CENTRAL_KITCHEN' | 'BRANCH'
-  year: number
-  month: number
+  scope: WithdrawalScope
+  start_date: string
+  end_date: string
   shop?: string | null
   shops?: Shop[]
   branches?: BranchSummary[]
@@ -77,7 +93,15 @@ const percent = (value: string | null) => value == null ? '-' : `${formatMoney(v
 const sourceLabel = (value: string | null) => value ?? 'ไม่ระบุแหล่งที่มา'
 const typeLabel = (value: string | null) => value ?? 'ไม่ระบุ CostType'
 
-interface BarRow { label: string; value: string; share?: string | null; color: string }
+interface BarRow { label: string; value: string; share?: string | null; salesShare?: string | null; color: string }
+
+const shareText = (row: BarRow) => {
+  const parts = [
+    row.share != null && percent(row.share),
+    row.salesShare != null && `${percent(row.salesShare)} ของยอดขาย`,
+  ].filter(Boolean)
+  return parts.length ? ` (${parts.join(' · ')})` : ''
+}
 
 function AmountBars({ title, rows }: { title: string; rows: BarRow[] }) {
   const { token } = theme.useToken()
@@ -96,7 +120,7 @@ function AmountBars({ title, rows }: { title: string; rows: BarRow[] }) {
             <Flex justify="space-between" gap={8} wrap>
               <span>{row.label}</span>
               <Typography.Text strong>
-                {money(row.value)} บาท{row.share != null && ` (${percent(row.share)})`}
+                {money(row.value)} บาท{shareText(row)}
               </Typography.Text>
             </Flex>
             <div aria-hidden="true" style={{ height: 10, position: 'relative', background: token.colorFillSecondary }}>
@@ -153,7 +177,7 @@ function AmountPie({ title, rows }: { title: string; rows: BarRow[] }) {
             <Flex justify="space-between" gap={8} wrap style={{ flex: 1 }}>
               <span>{row.label}</span>
               <Typography.Text strong>
-                {money(row.value)} บาท{row.share != null && ` (${percent(row.share)})`}
+                {money(row.value)} บาท{shareText(row)}
               </Typography.Text>
             </Flex>
           </Flex>
@@ -168,9 +192,9 @@ function WithdrawalCharts({ data }: { data: WithdrawalResponse }) {
   const [dimension, setDimension] = useState<'source' | 'type'>('source')
   const rows = dimension === 'source'
     ? data.groups.map((group) => ({ label: sourceLabel(group.orderfrom), value: group.withdrawal_amount,
-      share: group.share_of_total }))
+      share: group.share_of_total, salesShare: group.share_of_sales }))
     : data.cost_type_totals.map((group) => ({ label: typeLabel(group.cost_type), value: group.withdrawal_amount,
-      share: group.share_of_total }))
+      share: group.share_of_total, salesShare: group.share_of_sales }))
   rows.sort((a, b) => Number(b.value) - Number(a.value))
   return (
     <Flex wrap gap={16}>
@@ -208,7 +232,8 @@ function Breakdown({ groups, scope, shop }: {
         </Typography.Text>
       </Flex>,
       extra: <Flex gap={4} wrap><b>{money(source.withdrawal_amount)} บาท</b>
-        <Tag>{percent(source.share_of_total)} ของยอดเบิกรวม</Tag></Flex>,
+        <Tag>{percent(source.share_of_total)} ของยอดเบิกรวม</Tag>
+        <Tag color="green">{percent(source.share_of_sales)} ของยอดขาย</Tag></Flex>,
       children: source.cost_types.length ? (
         <Collapse size="small" items={source.cost_types.map((costType) => ({
           key: costType.cost_type ?? 'UNCLASSIFIED',
@@ -218,7 +243,8 @@ function Breakdown({ groups, scope, shop }: {
           </Flex>,
           extra: <Flex gap={4} wrap><b>{money(costType.withdrawal_amount)} บาท</b>
             <Tag>{percent(costType.share_of_total)} ของยอดเบิกรวม</Tag>
-            <Tag>{percent(costType.share_of_source)} ของ {sourceLabel(source.orderfrom)}</Tag></Flex>,
+            <Tag>{percent(costType.share_of_source)} ของ {sourceLabel(source.orderfrom)}</Tag>
+            <Tag color="green">{percent(costType.share_of_sales)} ของยอดขาย</Tag></Flex>,
           children: (
             <Table<WithdrawalItem> size="small" rowKey={(row) => `${row.material_code}:${row.material_unit ?? ''}`}
               dataSource={costType.items} pagination={{ pageSize: 20, hideOnSinglePage: true }}
@@ -230,7 +256,8 @@ function Breakdown({ groups, scope, shop }: {
                     content={<div style={{ maxHeight: 300, maxWidth: 480, overflow: 'auto' }}>
                       <Table<WithdrawalDetail> size="small" pagination={false} dataSource={row.details}
                         rowKey={(_, index) => String(index)} columns={[
-                          { title: 'วันที่', dataIndex: 'date', render: formatDate },
+                          { title: 'วันที่', dataIndex: 'date', render: (value: string | null) =>
+                            scope === 'BRANCH' && value ? dayjs(value).format('DD/MM/BBBB') : formatDate(value) },
                           ...(scope === 'CENTRAL_KITCHEN' ? [{
                             title: 'โอนไป', dataIndex: 'destination',
                             render: (value: string | null) => value ?? 'รับตรง',
@@ -252,13 +279,54 @@ function Breakdown({ groups, scope, shop }: {
   )
 }
 
-function useWithdrawalReport(scope: 'CENTRAL_KITCHEN' | 'BRANCH', month: dayjs.Dayjs, shop?: string) {
+const withdrawalPath = '/api/v1/food-cost/withdrawals'
+
+function useWithdrawalReport(scope: WithdrawalScope, period: WithdrawalPeriod, shop?: string) {
   return useQuery({
-    queryKey: ['withdrawal-report', scope, month.format('YYYY-MM'), shop],
-    queryFn: () => api.get<WithdrawalResponse>('/api/v1/food-cost/withdrawals', {
-      scope, year: month.year(), month: month.month() + 1, shop,
-    }),
+    queryKey: ['withdrawal-report', scope, period, shop],
+    queryFn: () => api.get<WithdrawalResponse>(withdrawalPath, { scope, ...period, shop }),
   })
+}
+
+function PdfDownload({ data }: { data: WithdrawalResponse }) {
+  const [dimension, setDimension] = useState<PdfDimension>('source')
+  const download = useMutation({
+    mutationFn: () => {
+      const { scope, start_date, end_date } = data
+      const query = new URLSearchParams({ scope, dimension })
+      if (scope === 'BRANCH') {
+        query.set('start_date', start_date)
+        query.set('end_date', end_date)
+      } else {
+        const month = dayjs(start_date)
+        query.set('year', String(month.year()))
+        query.set('month', String(month.month() + 1))
+      }
+      const filename = `withdrawals-${scope.toLowerCase()}-${start_date}-${end_date}-${dimension}.pdf`
+      return api.download(`${withdrawalPath}.pdf?${query}`, filename)
+    },
+  })
+
+  return (
+    <Space orientation="vertical" size={8}>
+      <Space wrap>
+        <Segmented<PdfDimension> aria-label="จัดกลุ่มรายงาน PDF" value={dimension} onChange={(value) => {
+          download.reset()
+          setDimension(value)
+        }} disabled={download.isPending} options={[
+          { value: 'source', label: 'ตามแหล่งสั่ง' },
+          { value: 'cost_type', label: 'ตาม CostType' },
+        ]} />
+        <Button icon={<DownloadOutlined />} loading={download.isPending} onClick={() => download.mutate()}>
+          ดาวน์โหลด PDF
+        </Button>
+      </Space>
+      {data.scope === 'BRANCH' && <Typography.Text type="secondary">
+        PDF แสดงยอดรวมทุกสาขาและแยกรายสาขา
+      </Typography.Text>}
+      <ErrorAlert error={download.error} />
+    </Space>
+  )
 }
 
 function ReportTotals({ data }: { data: WithdrawalSummary }) {
@@ -273,14 +341,15 @@ function ReportTotals({ data }: { data: WithdrawalSummary }) {
 }
 
 function CentralKitchenReport({ month }: { month: dayjs.Dayjs }) {
-  const query = useWithdrawalReport('CENTRAL_KITCHEN', month)
+  const query = useWithdrawalReport('CENTRAL_KITCHEN', { year: month.year(), month: month.month() + 1 })
   return (
     <Card title="Central Kitchen" loading={query.isLoading && !query.data}>
       <ErrorAlert error={query.error} />
       {query.data && <Space orientation="vertical" size={20} style={{ width: '100%' }}>
         <ReportTotals data={query.data} />
+        <PdfDownload data={query.data} />
         <Typography.Text type="secondary">
-          มูลค่าเบิกจากเอกสารตามกติกา ending_template เทียบกับยอดขายสุทธิรวมทุกสาขา
+          มูลค่าเบิกจากเอกสารโอนย้ายสินค้าออกจาก Central Kitchen เทียบกับยอดขายสุทธิรวมทุกสาขา
         </Typography.Text>
         <WithdrawalCharts data={query.data} />
         <Breakdown groups={query.data.groups} scope="CENTRAL_KITCHEN" />
@@ -289,9 +358,9 @@ function CentralKitchenReport({ month }: { month: dayjs.Dayjs }) {
   )
 }
 
-function BranchReport({ month }: { month: dayjs.Dayjs }) {
+function BranchReport({ period }: { period: WithdrawalPeriod }) {
   const [shop, setShop] = useState<string>()
-  const query = useWithdrawalReport('BRANCH', month, shop)
+  const query = useWithdrawalReport('BRANCH', period, shop)
   const data = query.data
   const branches = data?.branches ?? []
   const columns: ColumnsType<BranchSummary> = [
@@ -319,6 +388,7 @@ function BranchReport({ month }: { month: dayjs.Dayjs }) {
           ]} />
         </Space>
         <ReportTotals data={shop ? data : data.branch_total ?? data} />
+        <PdfDownload data={data} />
         <WithdrawalCharts data={data} />
         <Breakdown groups={data.groups} scope="BRANCH" shop={shop} />
         {!shop && <Table<BranchSummary> rowKey="branch_key" dataSource={branches} columns={columns}
@@ -341,23 +411,34 @@ function BranchReport({ month }: { month: dayjs.Dayjs }) {
 }
 
 export function WithdrawalReportPage() {
-  const scopes = useRecipeScopes()
+  const scopes = useWithdrawalScopes()
   const [month, setMonth] = useState(dayjs())
+  const [range, setRange] = useState<[dayjs.Dayjs, dayjs.Dayjs]>(() => {
+    const today = dayjs()
+    return [today.startOf('month'), today.endOf('month')]
+  })
   const [scope, setScope] = useState(scopes[0])
 
   return (
     <>
       <section className="page-heading"><div className="eyebrow">WITHDRAWAL REPORT</div>
         <h1>รายงานยอดเบิกวัตถุดิบ</h1>
-        <p>แยกตามแหล่งที่มาและ CostType พร้อมเทียบมูลค่าเบิกกับยอดขายสุทธิรายเดือน</p></section>
-      {!scopes.length ? <Alert type="warning" showIcon title="บัญชีนี้ยังไม่ได้รับสิทธิ์ข้อมูลครัวกลางหรือสาขา" /> : (
+        <p>แยกตามแหล่งสั่งและ CostType พร้อมเทียบมูลค่าเบิกกับยอดขายสุทธิในช่วงที่เลือก</p></section>
+      {!scopes.length ? <Alert type="warning" showIcon title="บัญชีนี้ยังไม่ได้รับสิทธิ์ดูยอดเบิกของครัวกลางหรือสาขา" /> : (
         <Space orientation="vertical" size={16} style={{ width: '100%' }}>
           <Card>
             <Space wrap size={24}>
               <Space orientation="vertical" size={4}>
-                <Typography.Text type="secondary">เดือน</Typography.Text>
-                <DatePicker picker="month" format="MM/YYYY" allowClear={false} value={month}
-                  onChange={(value) => value && setMonth(value)} />
+                <Typography.Text type="secondary">{scope === 'BRANCH' ? 'ช่วงวันที่ (พ.ศ.)' : 'เดือน'}</Typography.Text>
+                {scope === 'BRANCH' ? (
+                  <DatePicker.RangePicker locale={buddhistPickerLocale} format="DD/MM/BBBB" inputReadOnly
+                    allowClear={false} value={range} onChange={(value) => {
+                      if (value?.[0] && value[1]) setRange([value[0], value[1]])
+                    }} />
+                ) : (
+                  <DatePicker picker="month" format="MM/YYYY" allowClear={false} value={month}
+                    onChange={(value) => value && setMonth(value)} />
+                )}
               </Space>
               {scopes.length > 1 && <ScopeToggle scopes={scopes} value={scope}
                 onChange={(value) => setScope(value)} />}
@@ -366,7 +447,9 @@ export function WithdrawalReportPage() {
               มูลค่าเบิก = จำนวน × ราคาต่อหน่วยในเอกสาร · CostType ใช้ค่าปัจจุบันจาก MongoDB
             </Typography.Paragraph>
           </Card>
-          {scope === 'CENTRAL_KITCHEN' ? <CentralKitchenReport month={month} /> : <BranchReport month={month} />}
+          {scope === 'CENTRAL_KITCHEN' ? <CentralKitchenReport month={month} /> : <BranchReport period={{
+            start_date: range[0].format('YYYY-MM-DD'), end_date: range[1].format('YYYY-MM-DD'),
+          }} />}
         </Space>
       )}
     </>

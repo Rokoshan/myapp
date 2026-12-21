@@ -4,7 +4,7 @@ import { App, Button, Layout, Menu, Space, Tag } from 'antd'
 import { useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router'
 import { api, ApiError } from '../api/client'
-import { setUser, useUser } from '../auth/sessionStore'
+import { setUser, useUser, withdrawalPermissions } from '../auth/sessionStore'
 import { errorMessage } from '../lib/errors'
 
 export function AppLayout() {
@@ -53,7 +53,7 @@ export function AppLayout() {
         ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipe-display-names', label: <Link to="/recipe-display-names">ชื่อใน PDF</Link> }] : []),
         ...(user?.permissions.includes('material_cost.view') ? [{ key: '/material-cost', label: <Link to="/material-cost">Material Cost</Link> }] : []),
         ...(user?.permissions.includes('food_cost.view') ? [{ key: '/food-cost', label: <Link to="/food-cost">Food Cost</Link> }] : []),
-        ...(user?.permissions.includes('food_cost.view') ? [{ key: '/withdrawals', label: <Link to="/withdrawals">ยอดเบิก</Link> }] : []),
+        ...(withdrawalPermissions.some((p) => user?.permissions.includes(p)) ? [{ key: '/withdrawals', label: <Link to="/withdrawals">ยอดเบิก</Link> }] : []),
                 ...(user?.permissions.includes('food_cost.view') && user.permissions.includes('scope.branch')
                   ? [{ key: '/set-menus', label: <Link to="/set-menus">Set Menu</Link> }] : []),
         ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">Ingredients</Link> }] : []),

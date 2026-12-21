@@ -4,7 +4,7 @@ import { App, Button, Card, Checkbox, Form, Input, Modal, Radio, Space, Switch, 
 import { useState } from 'react'
 import { api } from '../../api/client'
 import type { Permission } from '../../auth/sessionStore'
-import { useUser } from '../../auth/sessionStore'
+import { useUser, withdrawalPermissions } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { errorMessage } from '../../lib/errors'
 
@@ -18,6 +18,7 @@ interface Values {
   recipes: RecipeLevel
   extras: Permission[]
   scopes: Permission[]
+  withdrawals: Permission[]
 }
 
 const PATH = '/api/v1/admin/users'
@@ -35,11 +36,17 @@ const scopeOptions = [
   { value: 'scope.central_kitchen', label: 'ครัวกลาง' },
   { value: 'scope.branch', label: 'สาขา' },
 ]
+const withdrawalOptions = [
+  { value: 'withdrawals.central_kitchen', label: 'Central Kitchen' },
+  { value: 'withdrawals.branch', label: 'สาขา' },
+]
 const labels: Partial<Record<Permission, string>> = {
   'material_cost.view': 'Material Cost',
   'food_cost.view': 'Food Cost',
   'scope.central_kitchen': 'ครัวกลาง',
   'scope.branch': 'สาขา',
+  'withdrawals.central_kitchen': 'ยอดเบิก CK',
+  'withdrawals.branch': 'ยอดเบิกสาขา',
 }
 
 function toValues(account: Account | null): Values {
@@ -53,6 +60,7 @@ function toValues(account: Account | null): Values {
     extras: (['material_cost.view', 'food_cost.view'] as Permission[]).filter(has),
     scopes: account ? (['scope.central_kitchen', 'scope.branch'] as Permission[]).filter(has)
       : ['scope.central_kitchen', 'scope.branch'],
+    withdrawals: withdrawalPermissions.filter(has),
   }
 }
 
@@ -67,7 +75,8 @@ function UserModal({ account, open, onClose }: { account: Account | null; open: 
       const body = {
         admin: values.admin,
         active: values.active,
-        permissions: [...(values.recipes === 'none' ? [] : [values.recipes]), ...values.extras, ...values.scopes],
+        permissions: [...(values.recipes === 'none' ? [] : [values.recipes]), ...values.extras, ...values.scopes,
+          ...values.withdrawals],
         password: values.password || null,
       }
       return account ? api.put<Account>(`${PATH}/${account.username}`, body)
@@ -118,6 +127,10 @@ function UserModal({ account, open, onClose }: { account: Account | null; open: 
         <Form.Item name="extras" label="เมนูอื่น">
           <Checkbox.Group options={extraOptions} />
         </Form.Item>
+        <Form.Item name="withdrawals" label="ยอดเบิกวัตถุดิบ"
+          extra="ดูรายงานยอดเบิกของ Central Kitchen และ/หรือสาขา (แยกจากสิทธิ์ Food Cost และขอบเขตข้อมูล)">
+          <Checkbox.Group options={withdrawalOptions} />
+        </Form.Item>
       </Form>
     </Modal>
   )
@@ -147,7 +160,8 @@ export function UsersPage() {
             { title: 'Recipes', render: (_, row) => recipeLevels.find((l) => l.value === toValues(row).recipes)?.label },
             { title: 'ขอบเขตข้อมูล / เมนูอื่น', render: (_, row) => (
               <Space size={4} wrap>{row.permissions.filter((p) => labels[p]).map((p) => (
-                <Tag key={p} color={p.startsWith('scope.') ? 'blue' : 'default'}>{labels[p]}</Tag>))}</Space>) },
+                <Tag key={p} color={p.startsWith('scope.') ? 'blue' : p.startsWith('withdrawals.') ? 'cyan' : 'default'}>
+                  {labels[p]}</Tag>))}</Space>) },
             { title: '', align: 'right', render: (_, row) => <Button size="small" onClick={() => show(row)}>แก้ไข</Button> },
           ]} />
       </Card>

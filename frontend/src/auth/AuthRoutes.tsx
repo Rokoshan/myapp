@@ -39,9 +39,11 @@ export function RequireLogin() {
   return user ? <Outlet /> : <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
 }
 
-export function RequirePermission({ permission, admin = false }: { permission?: Permission; admin?: boolean }) {
+/** `permission` as an array allows access when the user has any of them. */
+export function RequirePermission({ permission, admin = false }: { permission?: Permission | Permission[]; admin?: boolean }) {
   const user = useUser()
-  if (user && (!admin || user.admin) && (!permission || user.permissions.includes(permission))) return <Outlet />
+  const required = permission === undefined ? [] : Array.isArray(permission) ? permission : [permission]
+  if (user && (!admin || user.admin) && (!required.length || required.some((p) => user.permissions.includes(p)))) return <Outlet />
   return <Result status="403" title="ไม่มีสิทธิ์เข้าถึงหน้านี้"
     extra={<Link to="/"><Button type="primary">กลับหน้า Portal</Button></Link>} />
 }
