@@ -627,34 +627,36 @@ class RecipeService:
     def recost_materials(self, changes: dict, trigger: str = "PRICE_CHANGE") -> dict:
         """Recalculate recipes using materials whose price changed, then their dependents.
 
-        `changes` maps material code -> first affected Thai date (None = every date). For each
-        recipe the cost on that date and every stored costing dated on/after it are recalculated;
-        a new costing is stored only when the cost differs from the one in effect. Central kitchen
-        output prices are published (outbox) and a changed output material cascades to recipes
-        using it (trigger UPSTREAM_RECIPE).
+        `changes` maps material code -> changed Thai date, a collection of changed dates, or None
+        (every date). For each recipe the cost is recalculated from the first changed date on every
+        changed date, every later price date of its materials, every later version start and every
+        stored costing; so each price stays in effect until the next one. A new costing is stored only
+        when the cost differs from the one in effect. Central kitchen output prices are published
+        (outbox) and a changed output material cascades to recipes using it (trigger UPSTREAM_RECIPE).
         """
-        pending = {code: day for code, day in changes.items() if code}
+        pending = {code: _date_set(days) for code, days in changes.items() if code}
         summary = {"recipes": 0, "stored": [], "incomplete": [], "price_sync": [], "issues": []}
         for _ in range(MAX_RECOST_ROUNDS):
             if not pending:
                 break
-            affected: dict[int, tuple[dict, date | None]] = {}
+            affected: dict[int, tuple[dict, set | None]] = {}
             for row in self.repo.recipes_using_materials(sorted(pending)):
-                since = pending[row.pop("used_material_code")]
-                _, current = affected.get(row["id"], (row, since))
-                affected[row["id"]] = (row, None if since is None or current is None else min(since, current))
+                days = pending[row.pop("used_material_code")]
+                _, current = affected.get(row["id"], (row, set()))
+                affected[row["id"]] = (row, None if days is None or current is None else current | days)
             pending, outbox_ids = {}, []
-            for recipe, since in affected.values():
+            for recipe, days in affected.values():
                 summary["recipes"] += 1
+                since = min(days) if days else None
                 try:
-                    stored = self._recost_recipe(recipe, since, trigger, summary, outbox_ids)
+                    stored = self._recost_recipe(recipe, since, trigger, summary, outbox_ids, days or ())
                 except Exception as exc:
                     logger.exception("Recipe recost failed recipe=%s since=%s", recipe["id"], since)
                     summary["issues"].append(f"{recipe['recipe_code']}: {type(exc).__name__}: {exc}")
                     continue
                 if stored and recipe["output_material_code"]:
                     code = recipe["output_material_code"]
-                    pending[code] = min(stored) if code not in pending else min(pending[code], *stored)
+                    pending[code] = pending.get(code, set()) | set(stored)
             summary["price_sync"] += self._sync_many(outbox_ids)
             trigger = "UPSTREAM_RECIPE"
         else:
@@ -666,14 +668,17 @@ class RecipeService:
         return summary
 
     def _recost_recipe(self, recipe: dict, since: date | None, trigger: str, summary: dict,
-                       outbox_ids: list[int]) -> list[date]:
+                       outbox_ids: list[int], dates=()) -> list[date]:
         """Recalculate one recipe from `since`; returns the dates of newly stored costings."""
         versions = self.repo.published_versions(recipe["id"])
         if not versions:
             return []
         since = since or versions[0]["effective_from"]
         default_branch = self._cost_branch(recipe, None)
-        targets = {(since, default_branch)}
+        materials = sorted({line["materialCode"] for v in versions
+                            for line in (v["formula_json"] or {}).get("ingredients") or []})
+        changed = {since, *(d for d in dates if d >= since)} | self.ingredients.get_price_dates(materials, since)
+        targets = {(day, default_branch) for day in changed}
         # Versions starting after `since` (e.g. published while a price was missing, so no costing was stored).
         targets |= {(v["effective_from"], default_branch) for v in versions if v["effective_from"] > since}
         targets |= {(row["cost_date"], row["cost_branch_key"]) for row in self.repo.costing_keys_since(recipe["id"], since)}
@@ -796,12 +801,21 @@ def process_outbox(repo: RecipeRepository, ingredient_repository, *, outbox_ids:
     return results
 
 
+def _date_set(days) -> set | None:
+    """None (every date), one date or a collection of dates -> set of dates or None."""
+    if days is None:
+        return None
+    if isinstance(days, date):
+        return {days}
+    return set(days)
+
+
 def recost_after_price_change(changes: dict, ingredient_repository, *, actor: str = "price-change") -> dict | None:
     """Recost recipes after ingredient_prices changed; never raises (the prices are already saved).
 
-    `changes` maps material code -> first affected Thai date (None = all dates).
+    `changes` maps material code -> changed Thai date or collection of dates (None = all dates).
     """
-    changes = {code: day for code, day in changes.items() if code}
+    changes = {code: _date_set(days) for code, days in changes.items() if code}
     if not changes:
         return None
     try:
@@ -809,7 +823,7 @@ def recost_after_price_change(changes: dict, ingredient_repository, *, actor: st
             return RecipeService(RecipeRepository(connection), ingredient_repository, actor).recost_materials(changes)
     except Exception:
         logger.exception("Recipe recost after price change failed codes=%s", ",".join(sorted(changes)))
-        first = min((d for d in changes.values() if d), default=None)
+        first = min((d for days in changes.values() if days for d in days), default=None)
         return {"error": "บันทึกราคาแล้ว แต่คำนวณต้นทุนสูตรใหม่ไม่สำเร็จ รันใหม่: python -m app.services.recipe_service "
                          f"--recost {','.join(sorted(changes))}" + (f" --from {first.isoformat()}" if first else "")}
 

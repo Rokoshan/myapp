@@ -115,6 +115,16 @@ class IngredientRepository:
                 history.setdefault(doc['ingredientCode'], []).append(doc)
             return history
 
+    def get_price_dates(self, codes: list, since: date) -> set:
+        """Thai dates on/after `since` on which any of `codes` has a price."""
+        if not codes:
+            return set()
+        start = datetime(since.year, since.month, since.day, tzinfo=THAI_TZ)
+        with self.mongo_client.get_database() as db:
+            values = db[self.prices_collection].distinct(
+                'effectiveAt', {'ingredientCode': {'$in': list(codes)}, 'effectiveAt': {'$gte': start}})
+        return {(v if v.tzinfo else v.replace(tzinfo=timezone.utc)).astimezone(THAI_TZ).date() for v in values}
+
     def get_next_price_date(self, code: str, after: date):
         """Thai date of the earliest price of `code` effective after `after`, else None."""
         start = datetime(after.year, after.month, after.day, tzinfo=THAI_TZ) + timedelta(days=1)

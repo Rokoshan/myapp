@@ -11,9 +11,10 @@ Documents are keyed by (source.type, ingredientCode, effectiveAt), so reruns are
 re-imported month replaces this source's prices in that month. A summary with errors and changed
 prices is emailed to PRICE_ISSUE_REPORT_TO after every run (except --dry-run).
 
-Recipes using codes whose price was inserted, changed or removed are then recosted from the
-earliest affected date (app.services.recipe_service.recost_after_price_change); central kitchen
-outputs of those recipes get new prices and their documents are repriced.
+Recipes using codes whose price was inserted, changed or removed are then recosted on every
+affected date (app.services.recipe_service.recost_after_price_change), so each receipt price is
+used from its document date until the next price; central kitchen outputs of those recipes get
+new prices and their documents are repriced.
 
 Manual run: python -m app.services.update_ingredient_prices --month 11 --year 2026 [--dry-run]
 """
@@ -216,8 +217,7 @@ def _recost_recipes(result: ReceiptSyncResult, deleted_keys: list, ingredient_re
             if p.outcome in ("inserted", "updated")] + list(deleted_keys)
     changes = {}
     for code, effective in keys:
-        day = thai_date(effective)
-        changes[code] = min(day, changes.get(code, day))
+        changes.setdefault(code, set()).add(thai_date(effective))
     return recost_after_price_change(changes, ingredient_repository, actor="pos-direct-receipt")
 
 
