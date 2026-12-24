@@ -1,4 +1,4 @@
-"""One-page A4 recipe sheet (header with yield/unit cost/photo, ingredients, instructions, notes).
+"""One-page A4 recipe sheet (header with yield/photo, ingredients, instructions, notes). Shows no costs.
 
 Rendered with Chromium. The result is always exactly one page: if the content is taller than the page,
 the whole sheet is scaled down (CSS transform, no lower bound) to the largest scale that fits, and only
@@ -39,13 +39,10 @@ body { font-family: "Sarabun", Tahoma, "Loma", "Garuda", Arial, sans-serif; font
 .meta { color: #5b6b78; font-size: 10px; }
 h1 { font-size: 22px; margin: 2px 0 8px; line-height: 1.25; word-break: break-word; }
 h2 { font-size: 13px; margin: 0 0 4px; color: #1f4e6b; }
-.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .fact { border: 1px solid #c9d6df; border-radius: 6px; padding: 5px 8px; background: #f5f8fa; }
 .fact .label { color: #5b6b78; font-size: 10px; }
 .fact .value { font-size: 15px; font-weight: bold; word-break: break-word; }
-.fact.cost .value { color: #b03a00; }
-.costnote { margin-top: 6px; color: #5b6b78; font-size: 10px; }
-.warn { margin-top: 4px; color: #b42318; font-size: 10px; }
 .photo { flex: 0 0 52mm; height: 52mm; border: 1px solid #c9d6df; border-radius: 6px; overflow: hidden;
          display: flex; align-items: center; justify-content: center; background: #fff; }
 .photo img { max-width: 100%; max-height: 100%; object-fit: contain; }
@@ -54,7 +51,6 @@ th, td { border: 1px solid #aabac7; padding: 3px 5px; text-align: left; vertical
 th { background: #e3edf3; font-size: 10px; }
 td.num, th.num { text-align: right; white-space: nowrap; }
 tbody tr:nth-child(even) { background: #f5f8fa; }
-tfoot td { font-weight: bold; background: #eef3f6; }
 .box { display: flex; flex-direction: column; }
 .box.instructions { flex: 2 1 auto; }
 .box.notes { flex: 1 1 auto; }
@@ -72,10 +68,6 @@ def _e(value) -> str:
     return html.escape("" if value is None else str(value))
 
 
-def money(value) -> str:
-    return "-" if value is None else f"{to_decimal(value):,.2f}"
-
-
 def qty(value) -> str:
     if value is None:
         return "-"
@@ -83,21 +75,13 @@ def qty(value) -> str:
     return "0" if text in ("", "-0") else text
 
 
-def _yield(line: dict):
-    value = line.get("yieldFactor")
-    return None if value in (None, "") or to_decimal(value) == 1 else to_decimal(value)
-
-
 def build_recipe_html(data: dict) -> str:
-    """data: recipe, version, cost, branch_name, image (bytes, content_type) | None, generated_at, generated_by,
-    display_names ({material code: PDF name}, optional)."""
-    recipe, version, cost = data["recipe"], data["version"], data["cost"]
+    """data: recipe, version, image (bytes, content_type) | None, generated_at, generated_by,
+    display_names ({material code: PDF name}, optional). The sheet shows no costs."""
+    recipe, version = data["recipe"], data["version"]
     formula = version["formula_json"] or {}
     ingredients = formula.get("ingredients") or []
-    cost_lines = {line["line_no"]: line for line in cost["lines"]}
     unit = version["output_unit_code"]
-    with_yield = any(_yield(line) is not None for line in ingredients)
-    with_usage = any((line.get("usageText") or "").strip() for line in ingredients)
     display_names = data.get("display_names") or {}
 
     meta = [recipe["recipe_code"], f"V{version['version_no']}", STATUS.get(version["status"], version["status"]),
@@ -109,13 +93,6 @@ def build_recipe_html(data: dict) -> str:
     if recipe.get("output_material_code"):
         meta.append(f"ผลผลิต {recipe['output_material_code']}")
 
-    unit_cost = f"{money(cost['unit_cost'])} บาท" if cost["unit_cost"] is not None else "-"
-    branch = data.get("branch_name") or (f"สาขา {cost['cost_branch_key']}" if cost.get("cost_branch_key") else None)
-    cost_note = f"คิดต้นทุน ณ {cost['cost_date']:%d/%m/%Y}" + (f" · {branch}" if branch else "")
-    cost_note += f" · ต้นทุนรวม {money(cost['total_cost'])} บาท"
-    missing = [f"{line['material_name'] or line['material_code']} ({line['missing_reason']})"
-               for line in cost["lines"] if line.get("missing_reason")]
-
     parts = ['<!doctype html><html lang="th"><head><meta charset="utf-8">',
              f"<title>{_e(version['recipe_name'])}</title><style>{STYLE}</style></head><body>",
              '<div class="page"><div class="sheet">', '<div class="top"><div class="info">',
@@ -124,46 +101,27 @@ def build_recipe_html(data: dict) -> str:
              f'<div class="fact"><div class="label">ปริมาณผลผลิต</div><div class="value">'
              f"{_e(qty(version['output_quantity']))}</div></div>",
              f'<div class="fact"><div class="label">หน่วยผลิต</div><div class="value">{_e(unit)}</div></div>',
-             f'<div class="fact cost"><div class="label">ต้นทุนต่อ {_e(unit)}</div><div class="value">'
-             f"{_e(unit_cost)}</div></div>",
-             "</div>", f'<div class="costnote">{_e(cost_note)}</div>']
-    if missing:
-        parts.append(f'<div class="warn">ต้นทุนยังไม่ครบ: {_e(", ".join(missing))}</div>')
-    parts.append("</div>")
+             "</div></div>"]
     if data.get("image"):
         content, content_type = data["image"]
         parts.append(f'<div class="photo"><img alt="" src="data:{_e(content_type)};base64,'
                      f'{base64.b64encode(content).decode()}"></div>')
     parts.append("</div>")
 
-    headers = ["#", "รหัส", "วัตถุดิบ", ("ปริมาณ", "num"), "หน่วย"]
-    if with_usage:
-        headers.append("หน่วยใช้")
-    if with_yield:
-        headers += [("Yield", "num"), ("ใช้จริง (หน่วยฐาน)", "num")]
-    headers += [("ต้นทุน (บาท)", "num"), "หมายเหตุ"]
+    headers = ["รหัส", "วัตถุดิบ", ("ปริมาณ", "num"), "หน่วย", "หน่วยใช้", "หมายเหตุ"]
     parts.append(f'<div><h2>วัตถุดิบ ({len(ingredients)} รายการ)</h2><table><thead><tr>')
     for header in headers:
         label, cls = header if isinstance(header, tuple) else (header, "")
         parts.append(f'<th class="{cls}">{_e(label)}</th>')
     parts.append("</tr></thead><tbody>")
-    for index, line in enumerate(ingredients, 1):
-        costed = cost_lines.get(line["lineNo"], {})
+    for line in ingredients:
         name = display_names.get(line["materialCode"]) or line["materialName"]
-        cells = [(index, "num"), (line["materialCode"], ""), (name, ""),
-                 (qty(line["quantity"]), "num"), (line["unitCode"], "")]
-        if with_usage:
-            cells.append((line.get("usageText") or "", ""))
-        if with_yield:
-            factor = _yield(line)
-            cells += [(qty(factor) if factor is not None else "-", "num"),
-                      (f"{qty(costed.get('base_quantity'))} {line['baseUnit']}", "num")]
-        cells += [(money(costed.get("line_cost")), "num"), (line.get("note") or "", "")]
+        cells = [(line["materialCode"], ""), (name, ""), (qty(line["quantity"]), "num"), (line["unitCode"], ""),
+                 (line.get("usageText") or "", ""), (line.get("note") or "", "")]
         parts.append("<tr>" + "".join(f'<td class="{cls}">{_e(value)}</td>' for value, cls in cells) + "</tr>")
     if not ingredients:
         parts.append(f'<tr><td colspan="{len(headers)}">-</td></tr>')
-    parts.append(f'</tbody><tfoot><tr><td colspan="{len(headers) - 2}">ค่าวัตถุดิบรวม</td>'
-                 f'<td class="num">{money(cost["material_cost"])}</td><td></td></tr></tfoot></table></div>')
+    parts.append("</tbody></table></div>")
 
     instructions = [step for step in formula.get("instructions") or [] if str(step).strip()]
     steps = "<ol>" + "".join(f"<li>{_e(step)}</li>" for step in instructions) + "</ol>" if instructions else ""

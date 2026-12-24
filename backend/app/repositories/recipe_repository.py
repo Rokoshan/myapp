@@ -260,6 +260,23 @@ class RecipeRepository:
             "WHERE id = %s AND status = 'PUBLISHED'",
             (json.dumps(formula, ensure_ascii=False), version_id))
 
+    def versions_using_material(self, material_code: str, *, for_update: bool = False) -> list[dict]:
+        """DRAFT and PUBLISHED versions with a formula line of `material_code` (with the recipe code)."""
+        lock = " FOR UPDATE" if for_update else ""
+        return self._all(
+            "SELECT v.id, v.recipe_id, v.version_no, v.recipe_name, v.status, v.effective_from, v.lock_version, "
+            "v.formula_json, r.recipe_code FROM recipe_versions v JOIN recipes r ON r.id = v.recipe_id "
+            "WHERE v.status IN ('DRAFT', 'PUBLISHED') AND v.id IN (SELECT recipe_version_id FROM "
+            "recipe_version_materials WHERE material_code = %s) ORDER BY r.recipe_code, v.version_no" + lock,
+            (material_code,))
+
+    def replace_unit_snapshot(self, version_id: int, formula: dict) -> None:
+        """Replace formula_json after the base unit of a material changed (quantities and units are unchanged)."""
+        self._execute(
+            "UPDATE recipe_versions SET formula_json = %s, lock_version = lock_version + 1 "
+            "WHERE id = %s AND status IN ('DRAFT', 'PUBLISHED')",
+            (json.dumps(formula, ensure_ascii=False), version_id))
+
     # --- PDF display names ----------------------------------------------------------------------
 
     _display_names_ready = False

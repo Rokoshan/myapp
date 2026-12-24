@@ -428,14 +428,9 @@ def delete_version_image(version_id: int, service: Service):
 
 @router.get("/recipe-versions/{version_id}/pdf", response_class=Response,
             responses={200: {"content": {"application/pdf": {}}}})
-def version_pdf(
-    version_id: int,
-    service: Service,
-    cost_date: Annotated[date | None, Query(alias="date")] = None,
-    branch: Annotated[str | None, Query(max_length=2)] = None,
-):
-    """One-page A4 recipe sheet of the saved version, costed on `date` (default today) for `branch`."""
-    data = service.version_sheet(version_id, cost_date or thai_today(), (branch or "").strip() or None)
+def version_pdf(version_id: int, service: Service):
+    """One-page A4 recipe sheet of the saved version, without costs."""
+    data = service.version_sheet(version_id)
     try:
         pdf = render_recipe_pdf(data)
     except Exception as exc:

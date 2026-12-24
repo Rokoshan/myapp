@@ -44,3 +44,5 @@ tests/*
 !tests/test_display_name_import.py
 !tests/test_food_cost_api.py
 !tests/test_order_templates.py
+!tests/test_waste_api.py
+!tests/test_stock_movement.py

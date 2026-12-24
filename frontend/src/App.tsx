@@ -2,7 +2,7 @@ import { Button, Result } from 'antd'
 import { createBrowserRouter, Link, RouterProvider } from 'react-router'
 import { RequireLogin, RequirePermission, SessionLoader } from './auth/AuthRoutes'
 import { LoginPage } from './auth/LoginPage'
-import { withdrawalPermissions } from './auth/sessionStore'
+import { wastePermissions, withdrawalPermissions } from './auth/sessionStore'
 import { AppLayout } from './components/AppLayout'
 import { PortalPage } from './components/PortalPage'
 import { UsersPage } from './features/admin/UsersPage'
@@ -16,8 +16,12 @@ import { RecipeImportPage } from './features/recipes/RecipeImportPage'
 import { RecipeListPage } from './features/recipes/RecipeListPage'
 import { NewVersionPage, VersionPage } from './features/recipes/VersionEditorPage'
 import { SetMenuPage } from './features/setMenus/SetMenuPage'
+import { ContinuityExclusionsPage } from './features/stockMovement/ContinuityExclusionsPage'
+import { DisplayUnitsPage } from './features/stockMovement/DisplayUnitsPage'
+import { StockMovementPage } from './features/stockMovement/StockMovementPage'
 import { WeeklyOrderMissingBranchesPage } from './features/weeklyOrders/WeeklyOrderMissingBranchesPage'
 import { WithdrawalReportPage } from './features/withdrawals/WithdrawalReportPage'
+import { WastePage } from './features/waste/WastePage'
 
 function NotFound() {
   return (
@@ -62,7 +66,15 @@ const router = createBrowserRouter([
           { element: <RequirePermission permission={withdrawalPermissions} />, children: [
             { path: 'withdrawals', element: <WithdrawalReportPage /> },
           ] },
+          { element: <RequirePermission permission={wastePermissions} />, children: [
+            { path: 'waste', element: <WastePage /> },
+          ] },
+          { element: <RequirePermission permission="stock_movement.view" />, children: [
+            { path: 'stock-movement', element: <StockMovementPage /> },
+          ] },
           { element: <RequirePermission admin />, children: [
+            { path: 'stock-display-units', element: <DisplayUnitsPage /> },
+            { path: 'stock-continuity-exclusions', element: <ContinuityExclusionsPage /> },
             { path: 'ingredients', element: <IngredientAdminPage /> },
             { path: 'users', element: <UsersPage /> },
             { path: 'weekly-orders/missing-branches', element: <WeeklyOrderMissingBranchesPage /> },

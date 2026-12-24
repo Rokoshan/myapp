@@ -16,6 +16,12 @@ SYNC_USER = "pos-sync"
 _ORDER = "FIELD(orderfrom, " + ", ".join(f"'{name}'" for name in ORDERFROMS) + ")"
 
 
+class SourceAssignmentError(ValueError):
+    def __init__(self, errors: dict[str, str]):
+        super().__init__(f"{len(errors)} invalid order source assignment(s)")
+        self.errors = errors
+
+
 def _first(column: str) -> str:
     return f"SUBSTRING_INDEX(GROUP_CONCAT({column} ORDER BY {_ORDER} SEPARATOR '\\n'), '\\n', 1)"
 
@@ -260,12 +266,61 @@ class OrderTemplateRepository(RecipeRepository):
             if not self._one("SELECT 1 AS found FROM order_template_items WHERE orderfrom = %s "
                              "AND material_code = %s", (orderfrom, material_code)):
                 return False
-            self._execute(
-                "INSERT INTO material_order_sources (material_code, orderfrom, updated_by) VALUES (%s, %s, %s) "
-                "ON DUPLICATE KEY UPDATE orderfrom = VALUES(orderfrom), updated_by = VALUES(updated_by), "
-                "updated_at = CURRENT_TIMESTAMP", (material_code, orderfrom, username))
+            self._upsert_selected_source(material_code, orderfrom, username)
             self.upsert_monthly()
         return True
+
+    def _upsert_selected_source(self, material_code: str, orderfrom: str, username: str) -> None:
+        self._execute(
+            "INSERT INTO material_order_sources (material_code, orderfrom, updated_by) VALUES (%s, %s, %s) "
+            "ON DUPLICATE KEY UPDATE orderfrom = VALUES(orderfrom), updated_by = VALUES(updated_by), "
+            "updated_at = CURRENT_TIMESTAMP", (material_code, orderfrom, username))
+
+    def _upsert_manual_source(self, material_code: str, material: dict, orderfrom: str, username: str) -> None:
+        self._execute(
+            "INSERT INTO material_order_manual_sources (material_code, material_name, material_unit, "
+            "orderfrom, updated_by) VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+            "material_name = VALUES(material_name), material_unit = VALUES(material_unit), "
+            "orderfrom = VALUES(orderfrom), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP",
+            (material_code, material["material_name"], material["material_unit"], orderfrom, username))
+
+    def assign_sources(self, items: list[tuple[str, str]], username: str) -> int:
+        """Save many (material_code, orderfrom) choices at once with a single monthly snapshot refresh.
+
+        A material in templates gets a template selection (orderfrom must be one of its templates); a document
+        material without templates gets a manual source. All or nothing: raises SourceAssignmentError
+        ({code: reason}) and saves nothing when any item is invalid.
+        """
+        self.ensure_tables()
+        codes = [code for code, _ in items]
+        if not codes:
+            return 0
+        marks = ", ".join(["%s"] * len(codes))
+        with self.transaction():
+            templates: dict[str, set[str]] = {}
+            for row in self._all(f"SELECT material_code, orderfrom FROM order_template_items "
+                                 f"WHERE material_code IN ({marks})", codes):
+                templates.setdefault(row["material_code"], set()).add(row["orderfrom"])
+            documents = {row["material_code"]: row for row in self._all(
+                "SELECT material_code, MAX(material_name) AS material_name, MAX(material_unit) AS material_unit "
+                f"FROM document_transactions WHERE material_code IN ({marks}) GROUP BY material_code", codes)}
+            errors = {}
+            for code, orderfrom in items:
+                if orderfrom not in ORDERFROMS:
+                    errors[code] = f"ไม่รู้จักแหล่งสั่ง {orderfrom}"
+                elif code in templates and orderfrom not in templates[code]:
+                    errors[code] = f"ไม่อยู่ใน Template {orderfrom} (มีใน {', '.join(sorted(templates[code]))})"
+                elif code not in templates and code not in documents:
+                    errors[code] = "ไม่พบวัตถุดิบในเอกสาร"
+            if errors:
+                raise SourceAssignmentError(errors)
+            for code, orderfrom in items:
+                if code in templates:
+                    self._upsert_selected_source(code, orderfrom, username)
+                else:
+                    self._upsert_manual_source(code, documents[code], orderfrom, username)
+            self.upsert_monthly()
+        return len(items)
 
     def clear_source(self, material_code: str) -> bool:
         self.ensure_tables()
@@ -310,12 +365,7 @@ class OrderTemplateRepository(RecipeRepository):
                 "FROM document_transactions WHERE material_code = %s HAVING COUNT(*) > 0", (material_code,))
             if material is None:
                 return False
-            self._execute(
-                "INSERT INTO material_order_manual_sources (material_code, material_name, material_unit, "
-                "orderfrom, updated_by) VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
-                "material_name = VALUES(material_name), material_unit = VALUES(material_unit), "
-                "orderfrom = VALUES(orderfrom), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP",
-                (material_code, material["material_name"], material["material_unit"], orderfrom, username))
+            self._upsert_manual_source(material_code, material, orderfrom, username)
             self.upsert_monthly()
         return True
 

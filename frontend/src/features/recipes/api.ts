@@ -294,10 +294,8 @@ export function useDeleteVersionImage(versionId: number) {
 
 export function useDownloadVersionPdf() {
   return useMutation({
-    mutationFn: ({ versionId, date, branch, filename }: { versionId: number; date: string; branch: string | null; filename: string }) => {
-      const query = new URLSearchParams({ date, ...(branch ? { branch } : {}) })
-      return api.download(`/api/v1/recipe-versions/${versionId}/pdf?${query}`, filename)
-    },
+    mutationFn: ({ versionId, filename }: { versionId: number; filename: string }) =>
+      api.download(`/api/v1/recipe-versions/${versionId}/pdf`, filename),
   })
 }
 

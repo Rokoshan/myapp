@@ -1,11 +1,13 @@
 import { LogoutOutlined } from '@ant-design/icons'
 import { useQueryClient } from '@tanstack/react-query'
-import { App, Button, Layout, Menu, Space, Tag } from 'antd'
+import { App, Button, Layout, Menu, type MenuProps, Space, Tag } from 'antd'
 import { useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router'
 import { api, ApiError } from '../api/client'
-import { setUser, useUser, withdrawalPermissions } from '../auth/sessionStore'
+import { type Permission, setUser, useUser, wastePermissions, withdrawalPermissions } from '../auth/sessionStore'
 import { errorMessage } from '../lib/errors'
+
+type MenuItem = Required<MenuProps>['items'][number]
 
 export function AppLayout() {
   const { pathname } = useLocation()
@@ -33,10 +35,48 @@ export function AppLayout() {
     : pathname.startsWith('/recipe') ? '/recipes'
     : pathname.startsWith('/material-cost') ? '/material-cost'
     : pathname.startsWith('/withdrawals') ? '/withdrawals'
+    : pathname.startsWith('/waste') ? '/waste'
     : pathname.startsWith('/food-cost') ? '/food-cost'
     : pathname.startsWith('/set-menus') ? '/set-menus'
+    : pathname.startsWith('/order-templates') ? '/order-templates'
+    : pathname.startsWith('/stock-movement') ? '/stock-movement'
+    : pathname.startsWith('/stock-display-units') ? '/stock-display-units'
+    : pathname.startsWith('/stock-continuity-exclusions') ? '/stock-continuity-exclusions'
     : pathname.startsWith('/users') ? '/users'
     : pathname.startsWith('/ingredients') ? '/ingredients' : '/'
+  const has = (permission: Permission) => user?.permissions.includes(permission) ?? false
+  const link = (path: string, label: string) => ({ key: path, label: <Link to={path}>{label}</Link> })
+  const group = (key: string, label: string, children: (MenuItem | false)[]) => {
+    const items = children.filter((item): item is MenuItem => !!item)
+    return items.length ? [{ key, label, children: items }] : []
+  }
+  const items: MenuItem[] = [
+    link('/', 'Portal'),
+    ...group('recipes-group', 'Recipes', [
+      has('recipes.view') && link('/recipes', 'Recipes'),
+      has('recipes.edit') && link('/recipe-imports', 'Recipe Import'),
+    ]),
+    ...group('records-group', 'Records', [
+      wastePermissions.some(has) && link('/waste', 'Waste'),
+    ]),
+    ...group('reports-group', 'Reports', [
+      has('food_cost.view') && link('/food-cost', 'Food Cost'),
+      withdrawalPermissions.some(has) && link('/withdrawals', 'Transfer'),
+      has('stock_movement.view') && link('/stock-movement', 'Stock Movement'),
+    ]),
+    ...group('ingredients-group', 'Ingredients', [
+      !!user?.admin && link('/ingredients', 'Ingredients'),
+      has('material_cost.view') && link('/material-cost', 'Material Cost'),
+    ]),
+    ...group('settings-group', 'Settings', [
+      has('recipes.view') && link('/recipe-display-names', 'Name in PDF'),
+      has('food_cost.view') && has('scope.branch') && link('/set-menus', 'Set Menu'),
+      !!user?.admin && link('/order-templates', 'Order From'),
+      !!user?.admin && link('/stock-display-units', 'Stock Display Unit'),
+      !!user?.admin && link('/stock-continuity-exclusions', 'Sales Continuity'),
+    ]),
+    ...(user?.admin ? [link('/users', 'Users')] : []),
+  ]
   return (
     <Layout style={{ minHeight: '100vh' }}>
       <Layout.Header className="portal-header">
@@ -46,20 +86,8 @@ export function AppLayout() {
           <Button icon={<LogoutOutlined />} loading={busy} onClick={() => void logout()}>Log out</Button>
         </Space>
       </Layout.Header>
-      <Menu mode="horizontal" selectedKeys={[selected]} className="portal-menu" items={[
-        { key: '/', label: <Link to="/">Portal</Link> },
-        ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipes', label: <Link to="/recipes">Recipes</Link> }] : []),
-        ...(user?.permissions.includes('recipes.edit') ? [{ key: '/recipe-imports', label: <Link to="/recipe-imports">Recipe Import</Link> }] : []),
-        ...(user?.permissions.includes('recipes.view') ? [{ key: '/recipe-display-names', label: <Link to="/recipe-display-names">ชื่อใน PDF</Link> }] : []),
-        ...(user?.permissions.includes('material_cost.view') ? [{ key: '/material-cost', label: <Link to="/material-cost">Material Cost</Link> }] : []),
-        ...(user?.permissions.includes('food_cost.view') ? [{ key: '/food-cost', label: <Link to="/food-cost">Food Cost</Link> }] : []),
-        ...(withdrawalPermissions.some((p) => user?.permissions.includes(p)) ? [{ key: '/withdrawals', label: <Link to="/withdrawals">ยอดเบิก</Link> }] : []),
-                ...(user?.permissions.includes('food_cost.view') && user.permissions.includes('scope.branch')
-                  ? [{ key: '/set-menus', label: <Link to="/set-menus">Set Menu</Link> }] : []),
-        ...(user?.admin ? [{ key: '/ingredients', label: <Link to="/ingredients">Ingredients</Link> }] : []),
-        ...(user?.admin ? [{ key: '/order-templates', label: <Link to="/order-templates">Order From</Link> }] : []),
-        ...(user?.admin ? [{ key: '/users', label: <Link to="/users">Users</Link> }] : []),
-      ]} />
+      <Menu mode="horizontal" triggerSubMenuAction="click" selectedKeys={[selected]} className="portal-menu"
+        items={items} />
       <Layout.Content className="portal-content"><div style={{ maxWidth: 1400, margin: '0 auto' }}><Outlet /></div></Layout.Content>
       <Layout.Footer style={{ textAlign: 'center', color: '#8a8178' }}>Have a Zeed Portal · Recipes &amp; Cost Management</Layout.Footer>
     </Layout>

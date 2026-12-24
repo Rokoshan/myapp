@@ -1,14 +1,14 @@
 import { PlusOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { App, Button, Card, Checkbox, Form, Input, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
+import { App, Button, Card, Checkbox, Form, Input, Modal, Radio, Select, Space, Switch, Table, Tag } from 'antd'
 import { useState } from 'react'
 import { api } from '../../api/client'
 import type { Permission } from '../../auth/sessionStore'
-import { useUser, withdrawalPermissions } from '../../auth/sessionStore'
+import { useUser, wastePermissions, withdrawalPermissions } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { errorMessage } from '../../lib/errors'
 
-interface Account { username: string; admin: boolean; active: boolean; permissions: Permission[] }
+interface Account { username: string; admin: boolean; active: boolean; permissions: Permission[]; waste_branches: string[]; stock_branches: string[] }
 type RecipeLevel = 'none' | 'recipes.view' | 'recipes.edit' | 'recipes.publish'
 interface Values {
   username: string
@@ -19,6 +19,10 @@ interface Values {
   extras: Permission[]
   scopes: Permission[]
   withdrawals: Permission[]
+  waste: Permission[]
+  waste_branches: string[]
+  stock: boolean
+  stock_branches: string[]
 }
 
 const PATH = '/api/v1/admin/users'
@@ -47,6 +51,9 @@ const labels: Partial<Record<Permission, string>> = {
   'scope.branch': 'สาขา',
   'withdrawals.central_kitchen': 'ยอดเบิก CK',
   'withdrawals.branch': 'ยอดเบิกสาขา',
+  'waste.central_kitchen': 'Waste CK',
+  'waste.branch': 'Waste สาขา',
+  'stock_movement.view': 'Stock Movement',
 }
 
 function toValues(account: Account | null): Values {
@@ -61,6 +68,10 @@ function toValues(account: Account | null): Values {
     scopes: account ? (['scope.central_kitchen', 'scope.branch'] as Permission[]).filter(has)
       : ['scope.central_kitchen', 'scope.branch'],
     withdrawals: withdrawalPermissions.filter(has),
+    waste: wastePermissions.filter(has),
+    waste_branches: account?.waste_branches ?? [],
+    stock: has('stock_movement.view'),
+    stock_branches: account?.stock_branches ?? [],
   }
 }
 
@@ -69,6 +80,8 @@ function UserModal({ account, open, onClose }: { account: Account | null; open: 
   const client = useQueryClient()
   const me = useUser()
   const [form] = Form.useForm<Values>()
+  const branches = useQuery({ queryKey: ['waste-branches'],
+    queryFn: () => api.get<{ code: string; name: string }[]>('/api/v1/waste/branches'), enabled: open })
   const isSelf = account?.username === me?.username
   const save = useMutation({
     mutationFn: (values: Values) => {
@@ -76,7 +89,9 @@ function UserModal({ account, open, onClose }: { account: Account | null; open: 
         admin: values.admin,
         active: values.active,
         permissions: [...(values.recipes === 'none' ? [] : [values.recipes]), ...values.extras, ...values.scopes,
-          ...values.withdrawals],
+          ...values.withdrawals, ...values.waste, ...(values.stock ? ['stock_movement.view' as Permission] : [])],
+        waste_branches: values.waste_branches,
+        stock_branches: values.stock_branches,
         password: values.password || null,
       }
       return account ? api.put<Account>(`${PATH}/${account.username}`, body)
@@ -130,6 +145,23 @@ function UserModal({ account, open, onClose }: { account: Account | null; open: 
         <Form.Item name="withdrawals" label="ยอดเบิกวัตถุดิบ"
           extra="ดูรายงานยอดเบิกของ Central Kitchen และ/หรือสาขา (แยกจากสิทธิ์ Food Cost และขอบเขตข้อมูล)">
           <Checkbox.Group options={withdrawalOptions} />
+        </Form.Item>
+        <Form.Item name="waste" label="บันทึก Waste">
+          <Checkbox.Group options={wastePermissions.map((value) => ({ value, label: labels[value] }))} />
+        </Form.Item>
+        <ErrorAlert error={branches.error} />
+        <Form.Item name="waste_branches" label="สาขาที่เข้าถึงได้ใน Waste"
+          extra="ผู้ใช้ทั่วไปต้องมีสิทธิ์ Waste สาขาและเลือกสาขาอย่างน้อยหนึ่งแห่งจึงจะบันทึกของสาขาได้">
+          <Select mode="multiple" loading={branches.isFetching} disabled={branches.isError}
+            options={branches.data?.filter((b) => b.code !== 'CK').map((b) => ({ value: b.code, label: b.name }))} />
+        </Form.Item>
+        <Form.Item name="stock" label="รายงาน Stock Movement" valuePropName="checked">
+          <Checkbox>ดู Stock Movement ของสาขา</Checkbox>
+        </Form.Item>
+        <Form.Item name="stock_branches" label="สาขาที่ดู Stock Movement ได้"
+          extra="ผู้ใช้ทั่วไปต้องมีสิทธิ์ Stock Movement และเลือกสาขาอย่างน้อยหนึ่งแห่ง (Admin เห็นทุกสาขา)">
+          <Select mode="multiple" loading={branches.isFetching} disabled={branches.isError}
+            options={branches.data?.filter((b) => b.code !== 'CK').map((b) => ({ value: b.code, label: b.name }))} />
         </Form.Item>
       </Form>
     </Modal>

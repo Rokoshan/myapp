@@ -50,6 +50,7 @@
     tr:last-child td { border-bottom: 0; }
     th { background: #faf8f5; font-weight: 600; }
     td input { width: 100%; }
+    #base-result td { white-space: pre-line; }
     td button { height: 34px; padding: 0 14px; }
     .status { font-size: 14px; margin-top: 16px; white-space: pre-line; border-radius: 8px; }
     .status:empty { display: none; }
@@ -159,6 +160,25 @@
     </div>
     <p><button type="submit" id="save-unit" disabled>บันทึกหน่วย</button></p>
     <div class="status" role="status" aria-live="polite"></div>
+
+    <section id="base-section" hidden>
+      <h2>เปลี่ยนหน่วยฐาน</h2>
+      <p class="muted">ใส่หน่วยฐานใหม่ แล้วระบุว่าหน่วยเดิมแต่ละหน่วยเท่ากับหน่วยฐานใหม่กี่หน่วย
+        (เช่น ไก่ตัว: หน่วยฐานใหม่ กรัม · ตัว = 850 · เพิ่ม กิโลกรัม = 1000)<br>
+        ยืนยันแล้ว: ราคาทุกรายการคำนวณ baseQuantity ใหม่ (ราคาต่อหน่วยเดิมไม่เปลี่ยน) ·
+        สูตร Draft/Published ที่ใช้วัตถุดิบนี้ปรับ factor ตามหน่วยฐานใหม่ ·
+        เอกสารที่ยังไม่มีราคาจะคิดราคาให้ (ราคาจาก POS เดิมไม่ถูกแก้) · คำนวณต้นทุนสูตรใหม่</p>
+      <div class="row">
+        <label>หน่วยฐานใหม่ *<input id="base-new" maxlength="50" list="unit-options"></label>
+      </div>
+      <table style="margin-top:12px"><thead><tr><th>รหัสหน่วย</th><th>ชื่อหน่วย</th><th>= กี่หน่วยฐานใหม่</th><th></th></tr></thead>
+        <tbody id="base-rows"></tbody></table>
+      <p><button type="button" class="secondary" id="base-add">+ เพิ่มหน่วย</button>
+        <button type="button" class="secondary" id="base-preview">ดูผลกระทบ</button>
+        <button type="button" id="base-apply" disabled>ยืนยันเปลี่ยนหน่วยฐาน</button></p>
+      <div id="base-result"></div>
+      <div class="status" id="base-status" role="status" aria-live="polite"></div>
+    </section>
   </form>
 
   <datalist id="unit-options"></datalist>
@@ -424,6 +444,7 @@
     saveUnit.disabled = true;
     unitInfo.textContent = "";
     unitRows.replaceChildren();
+    baseSection.hidden = true;
     const code = unitForm.ingredient_code.value.trim();
     if (!code) return;
     try {
@@ -431,6 +452,7 @@
       const ing = body.ingredient;
       unitInfo.textContent = `${ing.code} ${ing.name} · หน่วยฐาน ${ing.baseUnit}`;
       renderUnits(ing);
+      renderBase(ing);
       saveUnit.disabled = false;
     } catch (error) { setStatus(unitForm, error.message, "error"); }
   }
@@ -451,6 +473,113 @@
       f.code.value = f.name.value = f.factor_to_base.value = "";
     } catch (error) { setStatus(f, error.message, "error"); }
     finally { await unitLookup(); }
+  });
+
+  // Form 4 (continued): change the base unit with a preview first
+  const baseSection = byId("base-section"), baseRows = byId("base-rows"), baseNew = byId("base-new");
+  const baseApply = byId("base-apply"), baseResult = byId("base-result"), baseStatus = byId("base-status");
+  let baseIngredient = null;
+  function setBaseStatus(text, kind = "") {
+    baseStatus.textContent = text;
+    baseStatus.className = "status " + (text ? kind || "info" : "");
+  }
+  function baseDirty() { baseApply.disabled = true; baseResult.replaceChildren(); }
+  function addBaseRow(unit) {
+    const row = baseRows.insertRow();
+    for (const field of ["code", "name", "factor"]) {
+      const input = document.createElement("input");
+      input.dataset.field = field;
+      if (field === "factor") Object.assign(input, { type: "number", step: "any", min: "0" });
+      if (unit && field !== "factor") { input.value = unit[field]; input.readOnly = true; }
+      if (field === "code" && !unit) input.setAttribute("list", "unit-options");
+      input.addEventListener("input", baseDirty);
+      row.insertCell().append(input);
+    }
+    const cell = row.insertCell();
+    if (!unit) {
+      const remove = Object.assign(document.createElement("button"), { type: "button", className: "secondary", textContent: "ลบ" });
+      remove.addEventListener("click", () => { row.remove(); baseDirty(); });
+      cell.append(remove);
+    } else if (unit.code === baseIngredient.baseUnit) cell.textContent = "หน่วยฐานเดิม";
+  }
+  function renderBase(ing) {
+    baseIngredient = ing;
+    baseRows.replaceChildren();
+    baseNew.value = "";
+    const units = [...ing.units];
+    if (!units.some(u => u.code === ing.baseUnit)) units.unshift({ code: ing.baseUnit, name: ing.baseUnit });
+    for (const u of units) addBaseRow(u);
+    baseDirty();
+    setBaseStatus("");
+    baseSection.hidden = false;
+  }
+  function basePayload() {
+    const units = [];
+    for (const row of baseRows.rows) {
+      const get = field => row.querySelector(`[data-field=${field}]`).value.trim();
+      if (!get("code")) continue;
+      const factor = get("code") === baseNew.value.trim() && !get("factor") ? "1" : get("factor");
+      units.push({ code: get("code"), name: get("name") || null, factor_to_base: factor });
+    }
+    return { current_base_unit: baseIngredient.baseUnit, base_unit: baseNew.value.trim(), units };
+  }
+  const basePath = suffix => `/api/v1/ingredients/${encodeURIComponent(baseIngredient.code)}/base-unit${suffix}`;
+  function cell(row, text) { row.insertCell().textContent = text ?? ""; }
+  function table(title, headers, items, toCells) {
+    const wrap = document.createElement("div");
+    const h = Object.assign(document.createElement("h2"), { textContent: `${title} (${items.length})` });
+    wrap.append(h);
+    if (!items.length) { wrap.append(Object.assign(document.createElement("p"), { className: "muted", textContent: "ไม่มี" })); return wrap; }
+    const t = document.createElement("table"), head = t.createTHead().insertRow(), body = t.createTBody();
+    for (const text of headers) head.append(Object.assign(document.createElement("th"), { textContent: text }));
+    for (const item of items) { const row = body.insertRow(); for (const text of toCells(item)) cell(row, text); }
+    wrap.append(t);
+    return wrap;
+  }
+  function renderBaseResult(body) {
+    baseResult.replaceChildren(
+      table("ราคาที่จะคำนวณ baseQuantity ใหม่", ["วันที่มีผล", "แหล่ง", "ราคา", "เดิม", "ใหม่"], body.prices,
+        p => [p.effective_date, p.source, `${p.amount} บาท / ${p.quantity} ${p.unit}`, p.old_base, p.new_base || "⚠ ไม่พบหน่วย"]),
+      table("สูตรที่จะปรับ factor", ["สูตร", "เวอร์ชัน", "สถานะ", "บรรทัด"], body.recipe_versions,
+        v => [`${v.recipe_code} ${v.recipe_name}`, `V${v.version_no}`, v.status,
+          v.lines.map(l => `#${l.line_no} ${l.quantity} ${l.unit}: ${l.old} → ${l.new}`).join("\n")]),
+      table("เอกสาร (document_transactions) แยกตามหน่วย", ["หน่วย", "จำนวนแถว", "ยังไม่มีราคา", "ช่วงวันที่", "แปลงหน่วยได้"],
+        body.documents, d => [d.unit, d.rows, d.zero_cost, `${d.first_date} ถึง ${d.last_date}`,
+          `${d.known_before ? "ได้" : "ไม่ได้"} → ${d.known_after ? "ได้" : "ไม่ได้"}`]),
+    );
+  }
+  baseNew.addEventListener("input", baseDirty);
+  byId("base-add").addEventListener("click", () => { addBaseRow(null); baseDirty(); });
+  byId("base-preview").addEventListener("click", async () => {
+    baseDirty();
+    setBaseStatus("กำลังตรวจผลกระทบ...");
+    try {
+      const { body } = await api(basePath("/preview"), { method: "POST", body: JSON.stringify(basePayload()) });
+      renderBaseResult(body);
+      if (body.errors.length) return setBaseStatus("แก้ไขก่อนยืนยัน:\n" + body.errors.join("\n"), "error");
+      setBaseStatus((body.already_applied ? "หน่วยฐานถูกเปลี่ยนไว้แล้ว กดยืนยันเพื่อทำขั้นที่เหลือซ้ำ\n" : "") +
+        `หน่วยฐาน ${body.current_base_unit} → ${body.base_unit} · ` +
+        body.units.map(u => `${u.code} = ${u.factor_to_base} ${body.base_unit}`).join(", "), "info");
+      baseApply.disabled = false;
+    } catch (error) { setBaseStatus(error.message, "error"); }
+  });
+  baseApply.addEventListener("click", async () => {
+    const payload = basePayload();
+    if (!confirm(`เปลี่ยนหน่วยฐานของ ${baseIngredient.code} จาก ${payload.current_base_unit} เป็น ${payload.base_unit}?\n` +
+      "ราคา สูตร และต้นทุนสูตรจะถูกคำนวณใหม่ตามตัวอย่างด้านบน")) return;
+    baseApply.disabled = true;
+    setBaseStatus("กำลังเปลี่ยนหน่วยฐานและคำนวณใหม่...");
+    try {
+      const { body } = await api(basePath(""), { method: "POST", body: JSON.stringify(payload) });
+      const r = body.recipes;
+      const recipes = !r ? "" : r.error ? `\n⚠ ${r.error}` : `\nคำนวณต้นทุนสูตรใหม่ ${r.recipes} สูตร · บันทึกต้นทุนใหม่ ` +
+        `${r.stored.length} รายการ` + (r.issues.length ? `\n⚠ ${r.issues.join("\n⚠ ")}` : "");
+      setBaseStatus(`เปลี่ยนหน่วยฐานเป็น ${body.base_unit} แล้ว · baseQuantity ใหม่ ${body.rebased_prices} ราคา · ` +
+        `ปรับสูตร ${body.rewritten_versions} เวอร์ชัน` + repriceText(body.reprice) + recipes, repriceKind(body.reprice));
+      const keep = baseStatus.textContent, kind = baseStatus.className;
+      await unitLookup();
+      baseStatus.textContent = keep; baseStatus.className = kind;
+    } catch (error) { setBaseStatus(error.message, "error"); baseApply.disabled = false; }
   });
 </script>
 </body>

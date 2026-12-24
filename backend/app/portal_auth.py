@@ -28,9 +28,12 @@ WITHDRAWALS_CK = "withdrawals.central_kitchen"
 WITHDRAWALS_BRANCH = "withdrawals.branch"
 # Withdrawal report permissions by report scope; independent of food_cost.view and the data scopes.
 WITHDRAWAL_PERMISSIONS = {"CENTRAL_KITCHEN": WITHDRAWALS_CK, "BRANCH": WITHDRAWALS_BRANCH}
+WASTE_CK = "waste.central_kitchen"
+WASTE_BRANCH = "waste.branch"
+STOCK_MOVEMENT = "stock_movement.view"
 PERMISSIONS = {"recipes.view", "recipes.edit", "recipes.publish", "material_cost.view", "food_cost.view",
-               *SCOPES, *WITHDRAWAL_PERMISSIONS.values()}
-SCHEMA_VERSION = 1
+               *SCOPES, *WITHDRAWAL_PERMISSIONS.values(), WASTE_CK, WASTE_BRANCH, STOCK_MOVEMENT}
+SCHEMA_VERSION = 3
 
 
 def with_default_scopes(values: set[str]) -> set[str]:
@@ -82,7 +85,8 @@ def database():
 
 def migrate(db):
     db.execute("BEGIN IMMEDIATE")
-    if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version < 1:
         # Withdrawal reports used to require food_cost.view plus the data scope; keep that access.
         for row in db.execute("SELECT username, permissions FROM users").fetchall():
             values = set(json.loads(row["permissions"]))
@@ -91,6 +95,10 @@ def migrate(db):
                            for scope in with_default_scopes(values) & SCOPES.keys()}
                 db.execute("UPDATE users SET permissions=? WHERE username=?",
                            (json.dumps(sorted(values)), row["username"]))
+    if version < 2:
+        db.execute("ALTER TABLE users ADD COLUMN waste_branches TEXT NOT NULL DEFAULT '[]'")
+    if version < 3:
+        db.execute("ALTER TABLE users ADD COLUMN stock_branches TEXT NOT NULL DEFAULT '[]'")
     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     db.commit()
 
@@ -102,7 +110,8 @@ def password_hash(password: str, salt: str | None = None) -> str:
     return f"{salt}:{digest}"
 
 
-def save_user(username: str, password: str, admin: bool, permissions: list[str]):
+def save_user(username: str, password: str, admin: bool, permissions: list[str], *,
+              waste_branches: list[str] | None = None, stock_branches: list[str] | None = None):
     username = username.strip().lower()
     if not re.fullmatch(r"[a-z0-9_.-]{1,64}", username):
         raise ValueError("Username must contain 1-64 ASCII letters, digits, _, . or -")
@@ -112,10 +121,14 @@ def save_user(username: str, password: str, admin: bool, permissions: list[str])
     encoded = password_hash(password)
     with database() as db:
         db.execute(
-            """INSERT INTO users(username,password_hash,admin,permissions,active) VALUES(?,?,?,?,1)
+            """INSERT INTO users(username,password_hash,admin,permissions,waste_branches,stock_branches,active)
+               VALUES(?,?,?,?,?,?,1)
                ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,
-               admin=excluded.admin,permissions=excluded.permissions,active=1""",
-            (username, encoded, int(admin), json.dumps(permissions)),
+               admin=excluded.admin,permissions=excluded.permissions,
+               waste_branches=CASE WHEN ? THEN excluded.waste_branches ELSE users.waste_branches END,
+               stock_branches=CASE WHEN ? THEN excluded.stock_branches ELSE users.stock_branches END,active=1""",
+            (username, encoded, int(admin), json.dumps(permissions), json.dumps(waste_branches or []),
+             json.dumps(stock_branches or []), waste_branches is not None, stock_branches is not None),
         )
         db.execute("DELETE FROM sessions WHERE username=?", (username,))
         db.commit()
@@ -139,6 +152,8 @@ def current_session(request: Request) -> dict:
     if row is None:
         raise HTTPException(401, "Session หมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง")
     user = public_user(row)
+    user["waste_branches"] = json.loads(row["waste_branches"])
+    user["stock_branches"] = json.loads(row["stock_branches"])
     user["csrf_token"] = row["csrf"]
     request.state.portal_user = user
     return user
@@ -239,7 +254,12 @@ def require_admin(request: Request) -> dict:
 
 def account(row) -> dict:
     return {"username": row["username"], "admin": bool(row["admin"]), "active": bool(row["active"]),
-            "permissions": sorted(with_default_scopes(set(json.loads(row["permissions"]))))}
+            "permissions": sorted(with_default_scopes(set(json.loads(row["permissions"])))),
+            "waste_branches": json.loads(row["waste_branches"]),
+            "stock_branches": json.loads(row["stock_branches"])}
+
+
+Branches = list[Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,32}$")]] | None
 
 
 class UserIn(BaseModel):
@@ -247,6 +267,8 @@ class UserIn(BaseModel):
     active: bool = True
     permissions: list[str] = Field(default_factory=list, max_length=len(PERMISSIONS))
     password: str | None = Field(default=None, max_length=256)
+    waste_branches: Branches = Field(default=None, max_length=250)
+    stock_branches: Branches = Field(default=None, max_length=250)
 
 
 class NewUserIn(UserIn):
@@ -268,7 +290,8 @@ def create_user(data: NewUserIn, user: Annotated[dict, Depends(require_admin)]):
         if db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
             raise HTTPException(409, "มีผู้ใช้นี้อยู่แล้ว")
     try:
-        save_user(username, data.password, data.admin, data.permissions)
+        save_user(username, data.password, data.admin, data.permissions, waste_branches=data.waste_branches,
+                  stock_branches=data.stock_branches)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if not data.active:
@@ -294,8 +317,11 @@ def update_user(username: str, data: UserIn, user: Annotated[dict, Depends(requi
         if row is None:
             raise HTTPException(404, "ไม่พบผู้ใช้")
         encoded = password_hash(data.password) if data.password else row["password_hash"]
-        db.execute("UPDATE users SET password_hash=?,admin=?,permissions=?,active=? WHERE username=?",
-                   (encoded, int(data.admin), json.dumps(permissions), int(data.active), username))
+        branches = row["waste_branches"] if data.waste_branches is None else json.dumps(data.waste_branches)
+        stock = row["stock_branches"] if data.stock_branches is None else json.dumps(data.stock_branches)
+        db.execute("UPDATE users SET password_hash=?,admin=?,permissions=?,active=?,waste_branches=?,stock_branches=?"
+                   " WHERE username=?",
+                   (encoded, int(data.admin), json.dumps(permissions), int(data.active), branches, stock, username))
         # Permissions are read per request, so only password changes or deactivation need to end sessions.
         if data.password or not data.active:
             db.execute("DELETE FROM sessions WHERE username=?", (username,))

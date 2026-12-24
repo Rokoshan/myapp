@@ -11,6 +11,10 @@ export type Permission =
   | 'scope.branch'
   | 'withdrawals.central_kitchen'
   | 'withdrawals.branch'
+  | 'waste.central_kitchen'
+  | 'waste.branch'
+  | 'stock_movement.view'
+export const wastePermissions: Permission[] = ['waste.central_kitchen', 'waste.branch']
 export interface PortalUser {
   username: string
   admin: boolean

@@ -83,12 +83,15 @@ def next_status(branch_key: str, sale_date: date, counts: dict[date, int], previ
 
 
 def plan_sales_days(branch_key: str, dates: list[date], statuses: dict[date, dict], counts: dict[date, int],
-                    today: date, now: datetime, rules: CompletenessRules) -> tuple[list[date], list[dict]]:
+                    today: date, now: datetime, rules: CompletenessRules,
+                    force: bool = False) -> tuple[list[date], list[dict]]:
     """Check before scraping: returns (dates to scrape, complete status rows from data already imported).
 
     complete/final days are skipped, suspect days are retried, days without a status are scraped when they
-    have no bills or look low, otherwise recorded as complete without scraping.
+    have no bills or look low, otherwise recorded as complete without scraping. force scrapes every day.
     """
+    if force:
+        return list(dates), []
     to_scrape, checked = [], []
     for day in dates:
         previous = statuses.get(day)

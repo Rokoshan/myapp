@@ -1,8 +1,10 @@
 import os
+import tempfile
 import unittest
 from contextlib import contextmanager
 from datetime import date, datetime
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -13,9 +15,11 @@ from pymongo.errors import DuplicateKeyError
 from openpyxl import Workbook, load_workbook
 
 from app.api import app, get_document_mysql_client, get_ingredient_repository, require_admin_key
+from app.portal_auth import save_user
 from app.repositories.ingredient_repository import IngredientRepository
 from app.services import update_document_prices
 from app.services import ingredient_price_excel
+from app.services import ingredient_rebase
 
 KEY = "admin-test-key-not-a-real-secret"
 BEER = {
@@ -281,6 +285,108 @@ class IngredientAdminAPITests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["reset"], {"rows": 4})
         self.assertEqual(reset.call_args.args, ("BVAL01003", ["ลัง", "ลัง"]))
+
+    def base_unit_setup(self):
+        chicken = {"code": "FFRM02020", "name": "chicken", "baseUnit": "pc",
+                   "units": [{"code": "pc", "name": "pc", "factorToBase": Decimal128("1")}]}
+        self.repository.get_ingredient.return_value = chicken
+        self.repository.list_prices.return_value = [{
+            "_id": "p1", "effectiveAt": datetime(2026, 12, 7, 17), "source": {"type": "pos_direct_receipt"},
+            "price": {"amount": Decimal128("109"), "quantity": Decimal128("1"), "unitCode": "pc"},
+            "baseQuantity": Decimal128("1"), "baseUnit": "pc"}]
+        self.repository.replace_base_unit.return_value = True
+        self.repository.set_price_base.return_value = 1
+        recipes = MagicMock()
+        recipes.versions_using_material.side_effect = lambda code, **_: [{
+            "id": 10, "recipe_code": "CK01011", "recipe_name": "grilled", "version_no": 1, "status": "DRAFT",
+            "formula_json": {"ingredients": [
+                {"lineNo": 1, "materialCode": "FFRM02020", "quantity": "10", "unitCode": "pc",
+                 "baseUnit": "pc", "factorToBase": "1"},
+                {"lineNo": 2, "materialCode": "OTHER", "quantity": "1", "unitCode": "g",
+                 "baseUnit": "g", "factorToBase": "1"}]}}]
+
+        @contextmanager
+        def recipe_repository():
+            yield recipes
+
+        patcher = patch.object(ingredient_rebase, "recipe_repository", recipe_repository)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        cursor = self.mysql.get_cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [{"unit": "kg", "rows_count": 8, "zero_cost": 0,
+                                         "first_date": date(2026, 12, 3), "last_date": date(2026, 12, 22)}]
+        return recipes
+
+    def test_change_base_unit_requires_admin_even_without_dependency_auth(self):
+        app.dependency_overrides[get_ingredient_repository] = lambda: self.repository
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        environment = patch.dict(os.environ, {"PORTAL_AUTH_DB": str(Path(folder.name) / "auth.sqlite3"),
+                                              "PORTAL_COOKIE_SECURE": "false"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        save_user("staff", "test-password-only-123", False, ["material_cost.view"])
+        body = {"current_base_unit": "pc", "base_unit": "g", "units": [{"code": "pc", "factor_to_base": "850"}]}
+        paths = ["/api/v1/ingredients/FFRM02020/base-unit/preview", "/api/v1/ingredients/FFRM02020/base-unit"]
+        with patch.object(ingredient_rebase, "preview") as preview, patch.object(ingredient_rebase, "apply") as apply:
+            for path in paths:
+                for headers in ({}, {"X-API-Key": "sales-key"}):
+                    with self.subTest(path=path, headers=headers):
+                        self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 401)
+            login = self.client.post("/api/v1/auth/login", headers={"X-Portal-Request": "1"},
+                                     json={"username": "staff", "password": "test-password-only-123"})
+            self.assertEqual(login.status_code, 200, login.text)
+            csrf = {"X-CSRF-Token": login.json()["csrf_token"]}
+            for path in paths:
+                with self.subTest(path=path, user="staff"):
+                    self.assertEqual(self.client.post(path, headers=csrf, json=body).status_code, 403)
+            preview.assert_not_called()
+            apply.assert_not_called()
+
+    def test_change_base_unit_requires_every_old_unit_and_previews_without_writes(self):
+        self.base_unit_setup()
+        path = "/api/v1/ingredients/FFRM02020/base-unit"
+        body = {"current_base_unit": "pc", "base_unit": "g", "units": [{"code": "kg", "factor_to_base": "1000"}]}
+        response = self.client.post(path + "/preview", headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("pc", response.json()["errors"][0])
+        self.assertEqual(self.client.post(path, headers=self.headers, json=body).status_code, 422)
+        same = {**body, "base_unit": "pc", "units": [{"code": "pc", "factor_to_base": "1"}]}
+        self.assertEqual(self.client.post(path, headers=self.headers, json=same).status_code, 422)
+        stale = {**body, "current_base_unit": "box"}
+        r = self.client.post(path, headers=self.headers, json=stale); self.assertEqual(r.status_code, 409, r.text)
+        body["units"].append({"code": "pc", "factor_to_base": "850"})
+        preview = self.client.post(path + "/preview", headers=self.headers, json=body).json()
+        self.assertEqual(preview["errors"], [])
+        self.assertEqual(preview["prices"][0]["effective_date"], "2026-12-08")
+        self.assertEqual(preview["prices"][0]["new_base"], "850 g")
+        self.assertEqual(preview["recipe_versions"][0]["lines"][0]["new"], "850 g")
+        self.assertEqual(preview["documents"][0]["known_before"], False)
+        self.assertEqual(preview["documents"][0]["known_after"], True)
+        self.repository.replace_base_unit.assert_not_called()
+        self.repository.set_price_base.assert_not_called()
+
+    def test_change_base_unit_rebases_prices_recipe_snapshots_and_fills_zero_cost_rows(self):
+        recipes = self.base_unit_setup()
+        body = {"current_base_unit": "pc", "base_unit": "g", "units": [
+            {"code": "pc", "factor_to_base": "850"}, {"code": "kg", "factor_to_base": "1000"}]}
+        with patch.object(update_document_prices, "price_code_rows") as price_rows:
+            price_rows.return_value = update_document_prices.PriceUpdateResult(None, None)
+            response = self.client.post("/api/v1/ingredients/FFRM02020/base-unit", headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        _, previous, base, units = self.repository.replace_base_unit.call_args.args
+        self.assertEqual((previous["baseUnit"], base), ("pc", "g"))
+        self.assertEqual([(u["code"], str(u["factorToBase"])) for u in units],
+                         [("g", "1"), ("pc", "850"), ("kg", "1000")])
+        self.assertEqual(self.repository.set_price_base.call_args.args, ("p1", Decimal128("850").to_decimal(), "g", "pc"))
+        version_id, formula = recipes.replace_unit_snapshot.call_args.args
+        self.assertEqual(version_id, 10)
+        self.assertEqual((formula["ingredients"][0]["baseUnit"], formula["ingredients"][0]["factorToBase"]), ("g", "850"))
+        self.assertEqual(formula["ingredients"][1]["factorToBase"], "1")
+        self.assertEqual(price_rows.call_args.args, ("FFRM02020", None))
+        self.assertTrue(price_rows.call_args.kwargs["zero_cost_only"])
+        self.recost.assert_called_once()
+        self.assertEqual(self.recost.call_args.args[0], {"FFRM02020": None})
 
     def test_excel_bad_rows_reject_whole_file_without_writes(self):
         self.repository.get_units_by_codes.return_value = {"BVAL01003": BEER}

@@ -363,17 +363,14 @@ class RecipeService:
             raise RecipeError(404, "เวอร์ชันนี้ไม่มีรูป")
         return found
 
-    def version_sheet(self, version_id: int, cost_date: date, branch: str | None) -> dict:
-        """Data for the one-page recipe PDF: the saved version costed on cost_date, plus its menu image."""
+    def version_sheet(self, version_id: int) -> dict:
+        """Data for the one-page recipe PDF: the saved version (no costs) plus its menu image."""
         version = self._version(version_id)
         recipe = self._recipe(version["recipe_id"])
-        branch = self._cost_branch(recipe, branch)
         found = self.images.read(version_id) if self.images is not None else None
-        branch_name = next((row["branch_name"] for row in self.repo.list_branches()
-                            if row["branch_key"] == branch), None) if branch else None
         codes = [line["materialCode"] for line in (version["formula_json"] or {}).get("ingredients") or []]
-        return {"recipe": recipe, "version": version, "cost": self._calculate(recipe, version, cost_date, branch),
-                "branch_name": branch_name, "image": (found[0], found[1]["content_type"]) if found else None,
+        return {"recipe": recipe, "version": version,
+                "image": (found[0], found[1]["content_type"]) if found else None,
                 "display_names": self.repo.display_names(codes) if codes else {},
                 "generated_at": datetime.now(THAI_TZ), "generated_by": self.actor}
 

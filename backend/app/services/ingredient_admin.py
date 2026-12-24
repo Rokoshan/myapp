@@ -48,6 +48,30 @@ class UnitUpdate(BaseModel):
     factor_to_base: PositiveDecimal
 
 
+class BaseUnitChange(BaseModel):
+    """New base unit with every unit's factorToBase in it (existing units keep their meaning, e.g. ตัว = 850)."""
+    current_base_unit: Code
+    base_unit: Code
+    units: list[UnitIn] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode='after')
+    def _check_units(self):
+        if self.base_unit == self.current_base_unit:
+            raise ValueError(f"{self.base_unit} is already the base unit")
+        names = [value for unit in self.units for value in dict.fromkeys((unit.code, unit.name or unit.code))]
+        duplicates = sorted({value for value in names if names.count(value) > 1})
+        if duplicates:
+            raise ValueError(f"Duplicate unit codes/names: {', '.join(duplicates)}")
+        base = next((unit for unit in self.units if unit.code == self.base_unit), None)
+        if base is None:
+            if self.base_unit in names:
+                raise ValueError(f"Base unit {self.base_unit} is the name of another unit")
+            self.units.insert(0, UnitIn(code=self.base_unit, factor_to_base=Decimal('1')))
+        elif base.factor_to_base != 1:
+            raise ValueError(f"Base unit {self.base_unit} must have factor_to_base 1")
+        return self
+
+
 class PriceIn(BaseModel):
     amount: Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
     quantity: PositiveDecimal = Decimal('1')

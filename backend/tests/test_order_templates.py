@@ -3,14 +3,16 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import nullcontext
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from app.api import app
 from app.portal_auth import save_user
-from app.repositories.order_template_repository import OrderTemplateRepository
+from app.repositories.order_template_repository import OrderTemplateRepository, SourceAssignmentError
 from app.repositories.transaction_repository import TransactionRepository
 from app.services.order_templates import content_hash, diff_items, normalize_items
 
@@ -102,6 +104,25 @@ class OrderTemplateRepositoryTests(unittest.TestCase):
         self.repo._execute.assert_not_called()
         self.repo._one = MagicMock(side_effect=[None, None])
         self.assertFalse(self.repo.set_manual_source("unknown", "ck", "admin"))
+
+    def test_assign_sources_is_all_or_nothing_with_one_monthly_refresh(self):
+        templates = [{"material_code": "A", "orderfrom": "ck"}, {"material_code": "A", "orderfrom": "store"}]
+        documents = [{"material_code": "B", "material_name": "Rice", "material_unit": "kg"}]
+        self.repo._all = MagicMock(side_effect=[templates, documents])
+        with self.assertRaises(SourceAssignmentError) as exc:
+            self.repo.assign_sources([("A", "market"), ("B", "ck"), ("C", "ck")], "admin")
+        self.assertEqual(set(exc.exception.errors), {"A", "C"})
+        self.repo._execute.assert_not_called()
+
+        self.repo._all = MagicMock(side_effect=[templates, documents])
+        self.repo.upsert_monthly = MagicMock()
+        self.assertEqual(self.repo.assign_sources([("A", "store"), ("B", "supplier")], "admin"), 2)
+        statements = [call.args for call in self.repo._execute.call_args_list]
+        self.assertIn("INSERT INTO material_order_sources", statements[0][0])
+        self.assertEqual(statements[0][1], ("A", "store", "admin"))
+        self.assertIn("INSERT INTO material_order_manual_sources", statements[1][0])
+        self.assertEqual(statements[1][1], ("B", "Rice", "kg", "supplier", "admin"))
+        self.repo.upsert_monthly.assert_called_once_with()
 
     def test_unresolved_documents_use_current_year_and_filter_only_carry_forward_by_template(self):
         db = sqlite3.connect(":memory:")
@@ -263,6 +284,61 @@ class OrderTemplateApiTests(unittest.TestCase):
                                          json={"orderfrom": "other"}).status_code, 422)
         self.repo.delete_manual_source.return_value = True
         self.assertEqual(self.client.delete("/api/v1/order-templates/manual-sources/A", headers=headers).status_code, 204)
+
+    def test_batch_assign_reports_invalid_items(self):
+        headers = self.login("admin")
+        url = "/api/v1/order-templates/unresolved/assign"
+        self.assertEqual(self.client.post(url, headers=headers, json={"items": [
+            {"material_code": "A", "orderfrom": "ck"}, {"material_code": " A", "orderfrom": "store"}]}).status_code, 422)
+        self.repo.assign_sources.side_effect = SourceAssignmentError({"A": "ไม่อยู่ใน Template ck"})
+        response = self.client.post(url, headers=headers, json={"items": [{"material_code": "A", "orderfrom": "ck"}]})
+        self.assertEqual((response.status_code, response.json()["detail"]), (422, ["A: ไม่อยู่ใน Template ck"]))
+        self.repo.assign_sources.side_effect = None
+        self.repo.assign_sources.return_value = 2
+        response = self.client.post(url, headers=headers, json={"items": [
+            {"material_code": "A", "orderfrom": "ck"}, {"material_code": "B", "orderfrom": "supplier"}]})
+        self.assertEqual(response.json(), {"saved": 2})
+        self.repo.assign_sources.assert_called_with([("A", "ck"), ("B", "supplier")], "admin")
+
+    def test_template_round_trip_validates_against_unresolved_materials(self):
+        headers = self.login("admin")
+        self.repo.unresolved_document_materials.return_value = [
+            {"material_code": "0012", "material_name": "Crab", "material_unit": "kg",
+             "orderfrom_count": 2, "orderfrom_options": "ck,store"},
+            {"material_code": "B", "material_name": "Rice", "material_unit": "kg",
+             "orderfrom_count": 0, "orderfrom_options": None},
+        ]
+        response = self.client.get("/api/v1/order-templates/unresolved/template.xlsx")
+        self.assertEqual(response.status_code, 200)
+        workbook = load_workbook(BytesIO(response.content))
+        sheet = workbook["order_from"]
+        self.assertEqual([cell.value for cell in sheet[2]], ["0012", "Crab", "kg", "ck,store", None])
+        for row, value in ((2, "market"), (3, "Supplier")):
+            sheet.cell(row, 5).value = value
+        sheet.append(["Z", None, None, None, "ck"])
+        sheet.append(["B", None, None, None, "boat"])
+        sheet.append(["Q", None, None, None, None])
+        output = BytesIO()
+        workbook.save(output)
+        response = self.client.post("/api/v1/order-templates/unresolved/import", headers=headers,
+                                    files={"file": ("t.xlsx", output.getvalue())})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual((result["valid"], result["invalid"]), (0, 4))
+        errors = {(row["row"], row["material_code"]): row["errors"] for row in result["items"]}
+        self.assertIn("ck, store", errors[(2, "0012")][0])
+        self.assertIn("ซ้ำ", errors[(3, "B")][0])
+        self.assertIn("ไม่อยู่ในรายการ", errors[(4, "Z")][0])
+        self.assertTrue(any("orderfrom" in error for error in errors[(5, "B")]))
+        sheet.delete_rows(3, 3)
+        sheet.cell(2, 5).value = "store"
+        output = BytesIO()
+        workbook.save(output)
+        result = self.client.post("/api/v1/order-templates/unresolved/import", headers=headers,
+                                  files={"file": ("t.xlsx", output.getvalue())}).json()
+        self.assertEqual(result["items"], [{"row": 2, "material_code": "0012", "orderfrom": "store", "errors": [],
+                                            "material_name": "Crab", "material_unit": "kg"}])
+        self.repo.assign_sources.assert_not_called()
 
     def test_lookup_falls_back_to_ingredient_master_base_unit_name(self):
         self.login("admin")

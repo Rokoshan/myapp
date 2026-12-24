@@ -2,6 +2,7 @@ import re
 
 from app.db import mongo_client
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 from bson.decimal128 import Decimal128
 from pymongo import ASCENDING, DESCENDING, ReturnDocument
@@ -328,6 +329,25 @@ class IngredientRepository:
                 updated += collection.update_one({'_id': doc['_id']}, {'$set': {
                     'baseQuantity': base, 'price.unitName': unit['name']}}).modified_count
         return updated
+
+    def list_prices(self, code: str) -> list:
+        with self.mongo_client.get_database() as db:
+            return list(db[self.prices_collection].find(
+                {'ingredientCode': code}, sort=[('effectiveAt', ASCENDING), ('recordedAt', ASCENDING)]))
+
+    def replace_base_unit(self, code: str, previous: dict, base_unit: str, units: list) -> bool:
+        """Set baseUnit and units if they still equal `previous` (the ingredient read for the preview)."""
+        with self.mongo_client.get_database() as db:
+            result = db[self.ingredients_collection].update_one(
+                {'code': code, 'baseUnit': previous['baseUnit'], 'units': previous.get('units') or []},
+                {'$set': {'baseUnit': base_unit, 'units': units, 'updatedAt': datetime.now(timezone.utc)}})
+        return result.matched_count == 1
+
+    def set_price_base(self, price_id, base_quantity: Decimal, base_unit: str, unit_name: str) -> int:
+        with self.mongo_client.get_database() as db:
+            return db[self.prices_collection].update_one({'_id': price_id}, {'$set': {
+                'baseQuantity': Decimal128(format(base_quantity.normalize(), 'f')), 'baseUnit': base_unit,
+                'price.unitName': unit_name}}).modified_count
 
     def remove_unit(self, code: str, unit_code: str) -> bool:
         """Remove a non-base unit while another unit remains; False if not removable."""

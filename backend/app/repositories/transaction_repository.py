@@ -189,6 +189,23 @@ class TransactionRepository:
                             cursor.execute(f"DELETE FROM {table} WHERE bill_id = %s", (row[0],))
 
                     current_bill_id = None
+                    stage = 'delete_stale_bills'
+                    # A re-scrape of a branch/day is authoritative: bills no longer in POS (voided) are removed.
+                    for branch_key, bill_date in {
+                        (row[1], row[2].date() if isinstance(row[2], dt.datetime) else row[2]) for row in bill_rows
+                    }:
+                        cursor.execute(
+                            "SELECT bill_id FROM sales_bill WHERE branch_key = %s AND bill_date = %s",
+                            (branch_key, bill_date),
+                        )
+                        stale = sorted({item['bill_id'] for item in cursor.fetchall()} - set(bill_ids))
+                        if not stale:
+                            continue
+                        marks = ', '.join(['%s'] * len(stale))
+                        for table in ('sales_bill_product', 'sales_bill_discount', 'sales_bill_payment', 'sales_bill'):
+                            cursor.execute(f"DELETE FROM {table} WHERE bill_id IN ({marks})", tuple(stale))
+                        logger.info("Sales DB stale bills removed %s bill_ids=%s", context, stale)
+
                     stage = 'insert_products'
                     if products:
                         cursor.executemany(
@@ -240,6 +257,38 @@ class TransactionRepository:
                 context, stage, current_bill_id, perf_counter() - started,
             )
             raise
+
+    def delete_voided_bills(self, branch_key: str, bill_date: dt.date, bill_ids: List[str],
+                            run_id: Optional[str] = None) -> int:
+        """Remove bills POS marks as voided; scoped to the branch/day so other bills are never touched."""
+        if not bill_ids:
+            return 0
+        marks = ', '.join(['%s'] * len(bill_ids))
+        scope = f"branch_key = %s AND bill_date = %s AND bill_id IN ({marks})"
+        params = (branch_key, bill_date, *bill_ids)
+        with self.mysql_client.get_connection() as connection:
+            cursor = None
+            try:
+                connection.start_transaction(isolation_level='READ COMMITTED')
+                cursor = connection.cursor(dictionary=True)
+                cursor.execute(f"SELECT bill_id FROM sales_bill WHERE {scope}", params)
+                found = sorted(row['bill_id'] for row in cursor.fetchall())
+                if found:
+                    found_marks = ', '.join(['%s'] * len(found))
+                    for table in ('sales_bill_product', 'sales_bill_discount', 'sales_bill_payment', 'sales_bill'):
+                        cursor.execute(f"DELETE FROM {table} WHERE bill_id IN ({found_marks})", tuple(found))
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                logger.exception("Sales DB voided bill removal failed run_id=%s branch=%s date=%s",
+                                 run_id or '-', branch_key, bill_date)
+                raise
+            finally:
+                if cursor is not None:
+                    cursor.close()
+        logger.info("Sales DB voided bills removed run_id=%s branch=%s date=%s voided=%d removed=%s",
+                    run_id or '-', branch_key, bill_date, len(bill_ids), found)
+        return len(found)
 
     def upsert_product_monthly_snapshot(
         self,

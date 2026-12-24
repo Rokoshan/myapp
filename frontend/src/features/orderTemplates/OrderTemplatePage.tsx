@@ -1,8 +1,10 @@
-import { DeleteOutlined, MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
+import {
+  DeleteOutlined, DownloadOutlined, MinusCircleOutlined, PlusOutlined, SaveOutlined, UploadOutlined,
+} from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, App, Button, Card, Form, type FormInstance, Input, Popconfirm, Segmented, Select, Space, Table, Tabs, Tag,
-  Typography,
+  Alert, App, Button, Card, Form, type FormInstance, Input, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs,
+  Tag, Typography, Upload,
 } from 'antd'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../api/client'
@@ -284,36 +286,81 @@ function MaterialsTab({ materials }: { materials: Material[] }) {
   )
 }
 
+interface ImportRow {
+  row: number
+  material_code: string | null
+  material_name: string | null
+  orderfrom: string
+  errors: string[]
+}
+interface ImportResult { items: ImportRow[]; valid: number; invalid: number }
+
 function UnresolvedTab() {
   const { message } = App.useApp()
   const client = useQueryClient()
   const [search, setSearch] = useState('')
+  const [pending, setPending] = useState<Record<string, OrderFrom>>({})
+  const [imported, setImported] = useState<ImportResult | null>(null)
   const query = useQuery({
     queryKey: ['order-templates', 'unresolved'],
     queryFn: () => api.get<{ items: UnresolvedMaterial[] }>(`${PATH}/unresolved`),
   })
-  const choose = useMutation({
-    mutationFn: ({ row, orderfrom }: { row: UnresolvedMaterial; orderfrom: OrderFrom }) =>
-      api.put<unknown>(`${PATH}/${row.orderfrom_count ? 'sources' : 'manual-sources'}/${encodeURIComponent(row.material_code)}`,
-        { orderfrom }),
-    onSuccess: async () => {
+  const save = useMutation({
+    mutationFn: (items: { material_code: string; orderfrom: OrderFrom }[]) =>
+      api.post<{ saved: number }>(`${PATH}/unresolved/assign`, { items }),
+    onSuccess: async (result) => {
+      setPending({})
       await Promise.all([
         client.invalidateQueries({ queryKey: ['order-templates'] }),
         client.invalidateQueries({ queryKey: ['withdrawal-report'] }),
       ])
-      message.success('บันทึกแหล่งสั่งแล้ว')
+      message.success(`บันทึกแหล่งสั่งแล้ว ${result.saved} รายการ`)
     },
     onError: (error) => message.error(errorMessage(error)),
   })
+  const template = useMutation({
+    mutationFn: () => api.download(`${PATH}/unresolved/template.xlsx`, 'order_from_template.xlsx'),
+    onError: (error) => message.error(errorMessage(error)),
+  })
+  const upload = useMutation({
+    mutationFn: (file: File) => api.upload<ImportResult>(`${PATH}/unresolved/import`, file),
+    onSuccess: setImported,
+    onError: (error) => message.error(errorMessage(error)),
+  })
+  const applyImport = () => {
+    const valid = (imported?.items ?? []).filter((row) => !row.errors.length && row.material_code)
+    setPending((current) => ({
+      ...current,
+      ...Object.fromEntries(valid.map((row) => [row.material_code as string, row.orderfrom as OrderFrom])),
+    }))
+    setImported(null)
+    message.info(`นำเข้า ${valid.length} รายการ กดบันทึกเพื่อยืนยัน`)
+  }
+  const items = query.data?.items ?? []
+  const choices = Object.entries(pending).filter(([code]) => items.some((row) => row.material_code === code))
   const text = search.trim().toLowerCase()
-  const rows = (query.data?.items ?? []).filter((row) => !text || row.material_code.toLowerCase().includes(text)
+  const rows = items.filter((row) => !text || row.material_code.toLowerCase().includes(text)
     || (row.material_name ?? '').toLowerCase().includes(text))
   return (
     <Space orientation="vertical" size={16} style={{ width: '100%' }}>
       <Alert type="info" showIcon title="วัตถุดิบในเอกสารปีนี้ที่ยังระบุแหล่งสั่งไม่ได้"
-        description="ใบยกยอดแสดงเฉพาะวัตถุดิบใน Template นับสต็อกของเดือนก่อนหน้า แยกครัวกลางและสาขา การกำหนดแหล่งสั่งมีผลตั้งแต่เดือนปัจจุบัน" />
-      <Input.Search allowClear placeholder="ค้นหารหัส / ชื่อ" style={{ width: 260 }}
-        onChange={(event) => setSearch(event.target.value)} />
+        description="เลือกแหล่งสั่งหรือ Import จาก Template แล้วกดบันทึกครั้งเดียว ใบยกยอดแสดงเฉพาะวัตถุดิบใน Template นับสต็อกของเดือนก่อนหน้า แยกครัวกลางและสาขา การกำหนดแหล่งสั่งมีผลตั้งแต่เดือนปัจจุบัน" />
+      <Space wrap>
+        <Input.Search allowClear placeholder="ค้นหารหัส / ชื่อ" style={{ width: 260 }}
+          onChange={(event) => setSearch(event.target.value)} />
+        <Button icon={<DownloadOutlined />} loading={template.isPending} onClick={() => template.mutate()}>
+          ดาวน์โหลด Template
+        </Button>
+        <Upload accept=".xlsx" showUploadList={false} disabled={upload.isPending}
+          beforeUpload={(file) => { upload.mutate(file); return false }}>
+          <Button icon={<UploadOutlined />} loading={upload.isPending}>Import ด้วย Template</Button>
+        </Upload>
+        <Button type="primary" icon={<SaveOutlined />} disabled={!choices.length} loading={save.isPending}
+          onClick={() => save.mutate(choices.map(([material_code, orderfrom]) => ({ material_code, orderfrom })))}>
+          บันทึก ({choices.length})
+        </Button>
+        <Button disabled={!choices.length || save.isPending} onClick={() => setPending({})}>ล้างที่เลือก</Button>
+      </Space>
       <ErrorAlert error={query.error} />
       <Table<UnresolvedMaterial> rowKey="material_code" dataSource={rows} loading={query.isFetching}
         size="small" scroll={{ x: 700 }} pagination={{ pageSize: 50, hideOnSinglePage: true }}
@@ -323,11 +370,41 @@ function UnresolvedTab() {
           { title: 'หน่วย', dataIndex: 'material_unit' },
           { title: 'แหล่งสั่ง', render: (_, row) => {
             const available = row.orderfrom_count ? (row.orderfrom_options ?? '').split(',') : Object.keys(LABELS)
-            return <Select<OrderFrom> placeholder="เลือกแหล่งสั่ง" style={{ width: 200 }} disabled={choose.isPending}
+            return <Select<OrderFrom> placeholder="เลือกแหล่งสั่ง" style={{ width: 200 }} allowClear
+              disabled={save.isPending} value={pending[row.material_code]}
               options={available.map((value) => ({ value, label: LABELS[value as OrderFrom] ?? value }))}
-              onChange={(orderfrom) => choose.mutate({ row, orderfrom })} />
+              onChange={(orderfrom) => setPending((current) => {
+                const next = { ...current }
+                if (orderfrom) next[row.material_code] = orderfrom
+                else delete next[row.material_code]
+                return next
+              })} />
           } },
+          { title: '', key: 'pending', width: 90,
+            render: (_, row) => pending[row.material_code] && <Tag color="gold">ยังไม่บันทึก</Tag> },
         ]} />
+      <Modal open={!!imported} title="ผลการ Import Template" width={760} onCancel={() => setImported(null)}
+        okText={`นำ ${imported?.valid ?? 0} รายการไปใส่ในตาราง`} okButtonProps={{ disabled: !imported?.valid }}
+        onOk={applyImport}>
+        <Space orientation="vertical" style={{ width: '100%' }}>
+          <Typography.Text>
+            ถูกต้อง {imported?.valid ?? 0} รายการ · ผิดพลาด {imported?.invalid ?? 0} รายการ
+            (แถวที่ orderfrom ว่างจะถูกข้าม)
+          </Typography.Text>
+          <Table<ImportRow> rowKey="row" size="small" dataSource={imported?.items ?? []}
+            pagination={{ pageSize: 20, hideOnSinglePage: true }} scroll={{ x: 640 }}
+            columns={[
+              { title: 'แถว', dataIndex: 'row', width: 60 },
+              { title: 'รหัส', dataIndex: 'material_code' },
+              { title: 'ชื่อวัตถุดิบ', dataIndex: 'material_name' },
+              { title: 'แหล่งสั่ง', dataIndex: 'orderfrom',
+                render: (value: string) => LABELS[value as OrderFrom] ?? value },
+              { title: 'ผล', key: 'errors', render: (_, row) => row.errors.length
+                ? <Typography.Text type="danger">{row.errors.join(', ')}</Typography.Text>
+                : <Tag color="green">ถูกต้อง</Tag> },
+            ]} />
+        </Space>
+      </Modal>
     </Space>
   )
 }

@@ -219,8 +219,6 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
     pdf.mutate(
       {
         versionId: version.id,
-        date: costDate.format('YYYY-MM-DD'),
-        branch: recipe.recipe_type === 'CENTRAL_KITCHEN' ? null : costBranch,
         filename: `${recipe.recipe_code}-V${version.version_no}.pdf`,
       },
       { onError: (error) => message.error(errorMessage(error)) },
@@ -566,7 +564,7 @@ function VersionEditor({ recipe, version }: { recipe: RecipeDetail; version?: Re
               icon={<FilePdfOutlined />}
               loading={pdf.isPending}
               disabled={!version || isDirty || teachingEdit}
-              title={isDirty || teachingEdit ? 'กรุณาบันทึกก่อนดาวน์โหลด PDF' : 'สูตร 1 หน้า A4 คิดต้นทุน ณ วันที่และสาขาที่เลือก'}
+              title={isDirty || teachingEdit ? 'กรุณาบันทึกก่อนดาวน์โหลด PDF' : 'สูตร 1 หน้า A4 (ไม่แสดงต้นทุน)'}
               onClick={downloadPdf}
             >
               PDF

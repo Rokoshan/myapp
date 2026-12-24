@@ -285,7 +285,9 @@ class POSScraper(BaseScraper):
         logger.info("POS login completed location=%s", self.import_location)
         return self.page
     
-    async def import_update_sales(self, month: int = None, year: int = None, max_concurrency: int = 5) -> pd.DataFrame:
+    async def import_update_sales(self, month: int = None, year: int = None, max_concurrency: int = 5,
+                                  force: bool = False) -> pd.DataFrame:
+        """force=True re-scrapes every day of the month, ignoring complete/final statuses."""
         run_id = uuid4().hex[:12]
         run_started = perf_counter()
 
@@ -323,6 +325,13 @@ class POSScraper(BaseScraper):
     
                     const headerRows = [...dataTable.querySelectorAll('tr[bgcolor="#ebebeb"]')];
                     return headerRows.map(headerTr => {
+                        // A header with smallRedText marks a voided bill; only its ID is kept so it can be removed.
+                        if (headerTr.querySelector('.smallRedText')) {
+                            return {
+                                voided: true,
+                                bill_id: headerTr.innerText.trim().match(/เลขที่บิล\s+([^\s:]+)/)?.[1] ?? null,
+                            };
+                        }
                         const rows = [];
                         const billDetails = new Object();
                         const timeArray = new Array();
@@ -425,7 +434,8 @@ class POSScraper(BaseScraper):
                                 }
                             }
 
-                            if (!current.querySelector('td[colspan]')) {
+                            // smallRedText marks an item voided in POS; it is not a sale.
+                            if (!current.querySelector('td[colspan]') && !current.querySelector('td.smallRedText')) {
                                 const cells = [...current.querySelectorAll('td')]
                                     .map(td => td.innerText.trim());
 
@@ -531,9 +541,12 @@ class POSScraper(BaseScraper):
 
                     if payload is None:
                         raise RuntimeError('ไม่พบตารางรายละเอียดสินค้า')
+                    voided_ids = sorted({item['bill_id'] for item in payload if item.get('voided') and item['bill_id']})
+                    payload = [item for item in payload if not item.get('voided')]
                     logger.info(
-                        "Sales extracted %s bills=%d products=%d discounts=%d payments=%d elapsed_seconds=%.3f",
-                        context, len(payload), sum(len(item['product']) for item in payload),
+                        "Sales extracted %s bills=%d voided_bills=%d products=%d discounts=%d payments=%d "
+                        "elapsed_seconds=%.3f",
+                        context, len(payload), len(voided_ids), sum(len(item['product']) for item in payload),
                         sum(len(item['billDetails'].get('discount', [])) for item in payload),
                         sum(len(item['billDetails'].get('payment', [])) for item in payload),
                         perf_counter() - extraction_started,
@@ -546,6 +559,10 @@ class POSScraper(BaseScraper):
                         record['billDetails']['branch_key'] = branchkey
                         record['billDetails']['bill_date'] = report_date
                     await asyncio.to_thread(self.tran_repo.run_daily_sales_import, payload, run_id=run_id)
+                    if voided_ids:
+                        await asyncio.to_thread(
+                            self.tran_repo.delete_voided_bills, branchkey, report_date, voided_ids, run_id=run_id,
+                        )
 
                     # async with input_lock:
                     #     await asyncio.to_thread(input, "Press Enter after the sales report page has loaded...")
@@ -567,7 +584,8 @@ class POSScraper(BaseScraper):
             current_day = current_dt.day
         else:
             current_day = 0
-        logger.info("Sales import started run_id=%s month=%02d year=%d concurrency=%d", run_id, month, year, max_concurrency)
+        logger.info("Sales import started run_id=%s month=%02d year=%d concurrency=%d force=%s",
+                    run_id, month, year, max_concurrency, force)
         
         branches = self.tran_repo.execute_custom_query(
             query='SELECT * from shopinfo WHERE branchkey <> "1"', to_df=True).to_dict(orient='records')
@@ -598,7 +616,7 @@ class POSScraper(BaseScraper):
             counts = await asyncio.to_thread(status_repo.bill_counts, branch_key, history_start, dates[-1])
             to_scrape, checked = plan_sales_days(
                 branch_key, dates, statuses, counts, today, datetime.now(ZoneInfo("Asia/Bangkok")).replace(tzinfo=None),
-                rules,
+                rules, force=force,
             )
             await asyncio.to_thread(status_repo.save, checked)
 

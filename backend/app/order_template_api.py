@@ -8,6 +8,9 @@ DELETE /api/v1/order-templates/supplier/{code}
 PUT    /api/v1/order-templates/sources/{code}        {orderfrom}: choose the source of a material in several templates
 DELETE /api/v1/order-templates/sources/{code}
 GET    /api/v1/order-templates/unresolved          document materials with no resolved source
+POST   /api/v1/order-templates/unresolved/assign   {items: [{material_code, orderfrom}]}: save many choices at once
+GET    /api/v1/order-templates/unresolved/template.xlsx  Excel template of unresolved materials
+POST   /api/v1/order-templates/unresolved/import   upload the filled template; validates only (nothing saved)
 PUT    /api/v1/order-templates/manual-sources/{code} {orderfrom}: assign a material with no template
 DELETE /api/v1/order-templates/manual-sources/{code}
 POS templates are synced by python -m app.jobs.pos_order_template_job. Excel Power Query reads
@@ -17,18 +20,22 @@ POS templates are synced by python -m app.jobs.pos_order_template_job. Excel Pow
 import logging
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field, StringConstraints
 from pymongo.errors import PyMongoError
 
 from app.food_cost_api import _ingredients, _json
 from app.portal_auth import require_permission
-from app.repositories.order_template_repository import OrderTemplateRepository
+from app.repositories.order_template_repository import OrderTemplateRepository, SourceAssignmentError
 from app.repositories.recipe_repository import open_connection
+from app.services import order_template_excel
+from app.services.order_template_excel import MAX_ROWS
 from app.services.order_templates import ORDERFROMS, POS_ORDERFROMS
+from app.services.recipe_excel import ExcelRecipeError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/order-templates", tags=["order-templates"])
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True)]
@@ -57,6 +64,69 @@ def unresolved_materials(request: Request, response: Response):
         items = OrderTemplateRepository(connection).unresolved_document_materials()
     response.headers["Cache-Control"] = "no-store"
     return _json({"items": items})
+
+
+class AssignmentIn(BaseModel):
+    material_code: Code
+    orderfrom: OrderFrom
+
+
+class AssignmentsIn(BaseModel):
+    items: list[AssignmentIn] = Field(min_length=1, max_length=MAX_ROWS)
+
+
+@router.post("/unresolved/assign")
+def assign_unresolved(request: Request, data: AssignmentsIn):
+    """Save many source choices at once (one monthly snapshot refresh); all or nothing."""
+    user = require_permission(request, admin=True)
+    codes = [item.material_code for item in data.items]
+    duplicates = sorted({code for code in codes if codes.count(code) > 1})
+    if duplicates:
+        raise HTTPException(422, "รหัสวัตถุดิบซ้ำ: " + ", ".join(duplicates))
+    with open_connection() as connection:
+        try:
+            saved = OrderTemplateRepository(connection).assign_sources(
+                [(item.material_code, item.orderfrom) for item in data.items], user["username"])
+        except SourceAssignmentError as exc:
+            raise HTTPException(422, [f"{code}: {message}" for code, message in exc.errors.items()]) from exc
+    logger.info("Order sources assigned count=%s by=%s", saved, user["username"])
+    return {"saved": saved}
+
+
+@router.get("/unresolved/template.xlsx")
+def unresolved_template(request: Request):
+    require_permission(request, admin=True)
+    with open_connection() as connection:
+        items = OrderTemplateRepository(connection).unresolved_document_materials()
+    return Response(order_template_excel.template_bytes(items), media_type=XLSX,
+                    headers={"Content-Disposition": 'attachment; filename="order-from-unresolved.xlsx"',
+                             "Cache-Control": "no-store"})
+
+
+@router.post("/unresolved/import")
+async def import_unresolved(request: Request, file: UploadFile):
+    """Validate a filled template; returns rows to apply on the page (nothing is saved here)."""
+    require_permission(request, admin=True)
+    content = await file.read(order_template_excel.MAX_FILE_BYTES + 1)
+    try:
+        rows = order_template_excel.parse(content)
+    except ExcelRecipeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    with open_connection() as connection:
+        unresolved = {row["material_code"]: row
+                      for row in OrderTemplateRepository(connection).unresolved_document_materials()}
+    for row in rows:
+        material = unresolved.get(row["material_code"]) if row["material_code"] else None
+        if row["material_code"] and material is None:
+            row["errors"].append("ไม่อยู่ในรายการยังไม่ระบุแหล่งสั่ง (อาจระบุแล้ว)")
+        elif material and material["orderfrom_count"] and not row["errors"]:
+            options = (material["orderfrom_options"] or "").split(",")
+            if row["orderfrom"] not in options:
+                row["errors"].append(f"orderfrom: ต้องเป็นหนึ่งใน {', '.join(options)}")
+        row["material_name"] = material["material_name"] if material else None
+        row["material_unit"] = material["material_unit"] if material else None
+    valid = sum(1 for row in rows if not row["errors"])
+    return {"items": rows, "valid": valid, "invalid": len(rows) - valid}
 
 
 @router.put("/manual-sources/{material_code}")

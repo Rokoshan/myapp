@@ -156,14 +156,38 @@ class PortalAuthTests(unittest.TestCase):
             for username, permissions in (("viewer", ["food_cost.view", "scope.branch"]),
                                           ("editor", ["food_cost.view"]), ("publisher", ["recipes.view"])):
                 db.execute("UPDATE users SET permissions=? WHERE username=?", (json.dumps(permissions), username))
+            db.execute("ALTER TABLE users DROP COLUMN waste_branches")
+            db.execute("ALTER TABLE users DROP COLUMN stock_branches")
             db.execute("PRAGMA user_version=0")
             db.commit()
         with database() as db:
             migrated = {row["username"]: json.loads(row["permissions"]) for row in db.execute("SELECT * FROM users")}
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
         self.assertEqual(migrated["viewer"], ["food_cost.view", "scope.branch", "withdrawals.branch"])
         self.assertEqual(migrated["editor"], ["food_cost.view", "withdrawals.branch", "withdrawals.central_kitchen"])
         self.assertEqual(migrated["publisher"], ["recipes.view"])
+
+    def test_waste_permission_and_branch_assignment_control_access(self):
+        branches = [{"branch_key": "7", "branch_thai": "สาขา 7", "branch": "B7"},
+                    {"branch_key": "8", "branch_thai": None, "branch": "B8"}]
+        with patch("app.waste_api.open_connection"), \
+                patch("app.waste_api.FoodCostRepository") as branches_repo, \
+                patch("app.waste_api.WasteRepository") as waste_repo:
+            branches_repo.return_value.sales_shops.return_value = branches
+            waste_repo.return_value.list_documents.return_value = []
+            headers = self.login("admin")
+            response = self.client.put("/api/v1/admin/users/viewer", headers=headers, json={
+                "permissions": ["waste.branch"], "waste_branches": ["7"],
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.client.cookies.clear()
+            self.login()
+            self.assertEqual(self.client.get("/api/v1/waste/branches").json(), [{"code": "7", "name": "สาขา 7"}])
+            dates = "?start=2026-12-01&end=2026-12-31"
+            for branch in ("8", "CK"):
+                self.assertEqual(self.client.get(f"/api/v1/waste/{branch}/documents{dates}").status_code, 403)
+            waste_repo.return_value.list_documents.assert_not_called()
+            self.assertEqual(self.client.get(f"/api/v1/waste/7/documents{dates}").status_code, 200)
 
     def _real_service_dependency(self, recipes: dict, versions: dict):
         """Run the real get_recipe_service (scope check) with a fake repository."""

@@ -19,6 +19,9 @@ PUT /api/v1/ingredients/{code}/units/{unit} changes a unit's name/factorToBase (
 recalculates baseQuantity of prices in that unit and reprices document rows in that unit (overwriting).
 DELETE /api/v1/ingredients/{code}/units/{unit} removes a non-base unit without prices and resets
 that unit's document costs to 0.
+POST /api/v1/ingredients/{code}/base-unit/preview and /base-unit change the base unit (every unit gets
+a factor to the new base): prices' baseQuantity and DRAFT/PUBLISHED recipe snapshots are rewritten,
+zero-cost document rows are priced and published recipes recosted; see app/services/ingredient_rebase.py.
 Portal: /api/v1/auth/login, /me, /logout use username/password and an HttpOnly session.
 Portal ingredient writes require admin; recipe permissions are view/edit/publish.
 Data scopes scope.central_kitchen / scope.branch limit recipe types (none set = both);
@@ -30,6 +33,10 @@ Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-bra
 Order templates (portal admin): /api/v1/order-templates; see app/order_template_api.py.
 Power Query: /api/v1/material-order-from (X-API-Key) lists each material's orderfrom (ck/store/market/weekly/supplier);
 /api/v1/material-order-from/monthly?year=&month= returns the monthly snapshot.
+Stock movement (X-API-Key): /api/v1/stock-movement/waste, /sales-usage, /stockonly-usage and /reconcile?year=&month=
+(waste totals per branch, material usage from sales and stock-only items x recipes, branch stock reconciliation);
+see app/stock_movement_api.py. Portal report (stock_movement.view) and display units (admin): /api/v1/stock-report;
+see app/stock_report_api.py.
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
 /api/v1/recipe-lookups; see app/recipe_api.py and docs/recipe-costing/README.md.
 """
@@ -69,6 +76,9 @@ from app.material_cost_api import router as material_cost_router
 from app.recipe_api import router as recipe_router
 from app.weekly_orders_api import router as weekly_orders_router
 from app.order_template_api import router as order_template_router
+from app.waste_api import router as waste_router
+from app.stock_movement_api import router as stock_movement_router
+from app.stock_report_api import router as stock_report_router
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.sales_repository import SalesRepository
 from app.services.recipe_service import RecipeError, recost_after_price_change
@@ -78,9 +88,11 @@ from app.repositories.weekly_orders_repository import (
     delivery_week,
 )
 from app.services import update_document_prices
-from app.services.ingredient_admin import IngredientCreate, PriceCreate, PriceError, UnitIn, UnitUpdate
+from app.services.ingredient_admin import (
+    BaseUnitChange, IngredientCreate, PriceCreate, PriceError, UnitIn, UnitUpdate,
+)
 from app.services.weekly_orders_pdf import render_weekly_orders_pdf
-from app.services import ingredient_admin, ingredient_price_excel
+from app.services import ingredient_admin, ingredient_price_excel, ingredient_rebase
 
 logger = logging.getLogger("app.api")
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -422,6 +434,37 @@ def delete_ingredient_unit(code: str, unit_code: str, repository: Ingredients, d
     return {"ingredient": ingredient_admin.to_json(repository.get_ingredient(code)), "reset": reset}
 
 
+@app.post("/api/v1/ingredients/{code}/base-unit/preview", dependencies=[Depends(require_admin_key)])
+def preview_ingredient_base_unit(code: str, data: BaseUnitChange, repository: Ingredients, documents_db: DocumentsDb):
+    """What changing the base unit would rewrite; `errors` lists blockers. Nothing is saved."""
+    try:
+        return ingredient_rebase.preview(code.strip(), data, repository, documents_db)
+    except ingredient_rebase.RebaseError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+
+
+@app.post("/api/v1/ingredients/{code}/base-unit", dependencies=[Depends(require_admin_key)])
+def change_ingredient_base_unit(code: str, data: BaseUnitChange, repository: Ingredients, documents_db: DocumentsDb):
+    """Change the base unit; units keep their meaning via factors to the new base.
+
+    Rewrites price baseQuantity/baseUnit and DRAFT/PUBLISHED recipe snapshots, prices zero-cost
+    document rows (existing POS costs are per document unit and kept) and recosts published recipes.
+    If a follow-up step fails, sending the same request again resumes it.
+    """
+    code = code.strip()
+    try:
+        result = ingredient_rebase.apply(code, data, repository, documents_db)
+    except ingredient_rebase.RebaseError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    except Exception:
+        logger.exception("Base unit change failed code=%s base=%s", code, data.base_unit)
+        raise HTTPException(status_code=500, detail="เปลี่ยนหน่วยฐานไม่สำเร็จครบทุกขั้น กรุณากดยืนยันค่าเดิมอีกครั้ง "
+                                                    "(ระบบจะทำต่อจากขั้นที่ค้าง)")
+    result["recipes"] = recost_after_price_change({code: None}, repository)
+    result["ingredient"] = ingredient_admin.to_json(repository.get_ingredient(code))
+    return result
+
+
 @app.get("/reports/weekly-orders", response_class=FileResponse)
 def weekly_orders_page():
     """Public HTML shell only; report data requires X-API-Key.
@@ -512,6 +555,9 @@ app.include_router(food_cost_router)
 app.include_router(set_menu_router)
 app.include_router(weekly_orders_router)
 app.include_router(order_template_router)
+app.include_router(waste_router)
+app.include_router(stock_movement_router, dependencies=[Depends(require_api_key)])
+app.include_router(stock_report_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 
 
