@@ -50,7 +50,6 @@ const router = createBrowserRouter([
             { path: 'recipes', element: <RecipeListPage /> },
             { path: 'recipes/:recipeId', element: <RecipeDetailPage /> },
             { path: 'recipe-versions/:versionId', element: <VersionPage /> },
-            { path: 'recipe-display-names', element: <DisplayNamesPage /> },
           ] },
           { element: <RequirePermission permission="recipes.edit" />, children: [
             { path: 'recipe-imports', element: <RecipeImportPage /> },
@@ -61,7 +60,6 @@ const router = createBrowserRouter([
           ] },
           { element: <RequirePermission permission="food_cost.view" />, children: [
             { path: 'food-cost', element: <FoodCostPage /> },
-            { path: 'set-menus', element: <SetMenuPage /> },
           ] },
           { element: <RequirePermission permission={withdrawalPermissions} />, children: [
             { path: 'withdrawals', element: <WithdrawalReportPage /> },
@@ -73,6 +71,8 @@ const router = createBrowserRouter([
             { path: 'stock-movement', element: <StockMovementPage /> },
           ] },
           { element: <RequirePermission admin />, children: [
+            { path: 'recipe-display-names', element: <DisplayNamesPage /> },
+            { path: 'set-menus', element: <SetMenuPage /> },
             { path: 'stock-display-units', element: <DisplayUnitsPage /> },
             { path: 'stock-continuity-exclusions', element: <ContinuityExclusionsPage /> },
             { path: 'ingredients', element: <IngredientAdminPage /> },

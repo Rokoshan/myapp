@@ -105,8 +105,10 @@ services:
       SALES_API_KEY: ${SALES_API_KEY:-}
       PORTAL_AUTH_DB: /app/data/portal.sqlite3
       PORTAL_COOKIE_SECURE: ${PORTAL_COOKIE_SECURE:-true}
+      RECIPE_PDF_LOGO_DIR: /app/recipe-pdf
     volumes:
       - portal_data:/app/data
+      - ./backend/recipe-pdf:/app/recipe-pdf:ro
     ports:
       - "127.0.0.1:8000:8000"
     # Chromium renders the weekly orders PDF; the 64 MB default /dev/shm can crash it.

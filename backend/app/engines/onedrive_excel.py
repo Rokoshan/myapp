@@ -1,22 +1,52 @@
 import requests as req
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import case
 
 load_dotenv()
 
 import io
+import logging
 import xlrd
 import os
 import re
+import sys
 import dropbox
+import requests
+from typing import Optional, List
+from contextlib import contextmanager
 from msal import ConfidentialClientApplication
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pathlib import Path
 from openpyxl import load_workbook
-from app.repositories.transaction_repository import TransactionRepository
+
+# Support both app.* and repositories.* imports when this module is run directly.
+for path in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2]):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+from repositories.transaction_repository import TransactionRepository
+
+EXCEL_EXTENSIONS = (".xls", ".xlsx")
+logger = logging.getLogger(__name__)
+
+
+def _xls_rows(sheet, datemode):
+    def cell_value(cell):
+        if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+            return None
+        if cell.ctype == xlrd.XL_CELL_DATE:
+            return xlrd.xldate_as_datetime(cell.value, datemode)
+        if cell.ctype == xlrd.XL_CELL_BOOLEAN:
+            return bool(cell.value)
+        return cell.value
+
+    return (tuple(cell_value(cell) for cell in row) for row in sheet.get_rows())
 
 
 class DropBoxClient:
+    """Download and read Dropbox reports in .xls and .xlsx formats."""
+
     def __init__(self, year: int = None, month: int = None):
         self.year = year or datetime.now().year
         self.month = month or datetime.now().month
@@ -87,12 +117,37 @@ class DropBoxClient:
             if not result.has_more:
                 break
             result = self.dbx.files_list_folder_continue(result.cursor)
+
+    @contextmanager
+    def _excel_sheets(self, file):
+        extension = Path(file.name).suffix.lower()
+        if extension not in EXCEL_EXTENSIONS:
+            raise ValueError(f"Unsupported Excel extension: {file.name}")
+
+        _, response = self.dbx.files_download(file.path_lower)
+        with response as downloaded:
+            content = downloaded.content
+
+        if extension == ".xls":
+            with xlrd.open_workbook(file_contents=content) as workbook:
+                yield ((sheet.name, _xls_rows(sheet, workbook.datemode)) for sheet in workbook.sheets())
+        else:
+            workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+            try:
+                yield ((sheet.title, sheet.iter_rows(values_only=True)) for sheet in workbook.worksheets)
+            finally:
+                workbook.close()
     
     def get_expense_folder_file(self):
         all_files = []
         for file_name in self.expense_folder_name.keys():
             files = self.dbx.files_list_folder(f"{self.expense_folder_path}/{file_name}").entries
-            all_files.extend([f for f in files if str(self.year) in f.name and 'Financial' in f.name])
+            all_files.extend(
+                f for f in files
+                if isinstance(f, dropbox.files.FileMetadata)
+                and f.name.lower().endswith(EXCEL_EXTENSIONS)
+                and str(self.year) in f.name and 'Financial' in f.name
+            )
             
         return all_files
 
@@ -125,7 +180,7 @@ class DropBoxClient:
             self.month = month
             self.month_text = datetime(self.year, self.month, 1).strftime("%b")
         target_folder_name = str(self.year+543)
-        parent_xlsx_files = []
+        parent_excel_files = []
         target_folder = []
         
         for entry in self.list_entries(self.withholding_folder_path):
@@ -135,56 +190,55 @@ class DropBoxClient:
                 target_folder.append(entry)
             elif (
                 isinstance(entry, dropbox.files.FileMetadata)
-                and entry.name.lower().endswith(".xlsx") and 'สรุปใบหัก' in entry.name.lower()
+                and entry.name.lower().endswith(EXCEL_EXTENSIONS) and 'สรุปใบหัก' in entry.name.lower()
             ):
-                parent_xlsx_files.append(entry)
+                parent_excel_files.append(entry)
         
         if target_folder:
-            # พบโฟลเดอร์: ใช้ไฟล์ .xlsx ในโฟลเดอร์นั้นและโฟลเดอร์ย่อย
+            # พบโฟลเดอร์: ใช้ไฟล์ Excel ในโฟลเดอร์นั้นและโฟลเดอร์ย่อย
             selected_files = []
             for folder in target_folder:
                 selected_files.extend(
                     entry for entry in self.list_entries(folder.path_lower, recursive=True)
                     if isinstance(entry, dropbox.files.FileMetadata)
-                    and entry.name.lower().endswith(".xlsx") and 'สรุปใบหัก' in entry.name.lower()
+                    and entry.name.lower().endswith(EXCEL_EXTENSIONS) and 'สรุปใบหัก' in entry.name.lower()
                     and str(self.year+543)[-2] in entry.name and self.month_text in entry.name
                 )
         else:
-            # ไม่พบโฟลเดอร์: ใช้ไฟล์ .xlsx ในโฟลเดอร์แม่
-            selected_files = parent_xlsx_files
+            # ไม่พบโฟลเดอร์: ใช้ไฟล์ Excel ในโฟลเดอร์แม่
+            selected_files = parent_excel_files
             
         return selected_files
     
     def get_rental_folder_file(self):
-        target_folder_name = str(self.year+543)
-        parent_xlsx_files = []
+        target_folder_name = str(self.year + 543)
+        parent_excel_files = []
         target_folder = None
-        
+
+        def is_rental_file(entry):
+            return (
+                isinstance(entry, dropbox.files.FileMetadata)
+                and entry.name.lower().endswith(".xlsx")
+                and 'สรุปค่าเช่าร้าน' in entry.name
+                and re.search(rf"(?<!\d){target_folder_name}(?!\d)", entry.name)
+                and any(company in entry.name for company in ('คิทเช่น', 'คูซีน'))
+            )
+
         for entry in self.list_entries(self.rental_folder_path):
             if (
                 isinstance(entry, dropbox.files.FolderMetadata)
-                and entry.name.casefold() == target_folder_name.casefold()
-                ):
-                target_folder = entry
-            elif (
-                isinstance(entry, dropbox.files.FileMetadata)
-                and entry.name.lower().endswith(".xlsx") and 'สรุปค่าเช่าร้าน' in entry.name.lower()
+                and entry.name == target_folder_name
             ):
-                parent_xlsx_files.append(entry)
-        
+                target_folder = entry
+            elif is_rental_file(entry):
+                parent_excel_files.append(entry)
+
         if target_folder:
-            # พบโฟลเดอร์: ใช้ไฟล์ .xlsx ในโฟลเดอร์นั้นและโฟลเดอร์ย่อย
-            selected_files = (
+            return (
                 entry for entry in self.list_entries(target_folder.path_lower, recursive=True)
-                if isinstance(entry, dropbox.files.FileMetadata)
-                and entry.name.lower().endswith(".xlsx") and 'สรุปค่าเช่าร้าน' in entry.name.lower()
-                and str(self.year+543) in entry.name
+                if is_rental_file(entry)
             )
-        else:
-            # ไม่พบโฟลเดอร์: ใช้ไฟล์ .xlsx ในโฟลเดอร์แม่
-            selected_files = iter(parent_xlsx_files)
-            
-        return selected_files
+        return iter(parent_excel_files)
 
     def gathering_expenses_datas(self):
         def generate_cal_category(row: pd.Series):
@@ -205,33 +259,36 @@ class DropBoxClient:
             else:
                 return category
         
-        datas = {file.name: [] for file in self.get_expense_folder_file()}
+        files = self.get_expense_folder_file()
+        datas = {file.name: [] for file in files}
         central_rows = []
         
-        for file in self.get_expense_folder_file():
+        for file in files:
             # ใช้ชื่อโฟลเดอร์แม่หา branchkey เพราะชื่อไฟล์อาจไม่ตรงกับคีย์ (เช่น โฟลเดอร์ One BKK แต่ไฟล์ชื่อ One Bangkok)
             branch_folder = file.path_lower.rsplit('/', 2)[-2]
             branch_keys = [
                 value for key, value in self.expense_folder_name.items()
                 if key.lower() == branch_folder
             ]
-            _, response = self.dbx.files_download(file.path_lower)
-            with response as f:
-                xls_data = f.content
-                workbook = xlrd.open_workbook(file_contents=xls_data)
+            with self._excel_sheets(file) as sheets:
                 branches_rows = []
-                for sheet in workbook.sheets():
-                    if self.month_text in sheet.name:
-                        for row_idx in range(sheet.nrows):
-                            if sheet.row_len(row_idx) <= 13: # ข้ามแถวที่มีคอลัมน์ไม่ครบ 14 คอลัมน์
+                for sheet_name, rows in sheets:
+                    if self.month_text in sheet_name:
+                        for row in rows:
+                            if len(row) <= 13: # ข้ามแถวที่มีคอลัมน์ไม่ครบ 14 คอลัมน์
+                                continue
+                            cells_value = tuple("" if cell is None else cell for cell in row)
+                            if len(cells_value) == 14:
+                                cells_value += ("",)
+                                
+                            if any(word in str(cells_value[1]) for word in ("ปะปา", "ประปา")):
                                 continue
                             
                             #แยกก่อนว่าเป้นของครัวกลางหรือสาขา
-                            cell_value = sheet.cell_value(row_idx, 2) # ตรวจสอบค่าในคอลัมน์ L (ครัวกลาง)
+                            cell_value = cells_value[2] # ตรวจสอบค่าในคอลัมน์ L (ครัวกลาง)
                             if cell_value is None or (isinstance(cell_value, str) and not cell_value.strip()):
                                 continue
                             
-                            cells_value = sheet.row_values(row_idx)
                             if any(keyword in cells_value for keyword in ['วัตถุดิบอาหาร', 'วัตถุดิบเครื่องดื่ม', 'วัตถุดิบขนมหวาน', 'อุปกรณ์บาร์น้ำ', 'วัสดุสิ้นเปลือง', 'หัก ณ ที่จ่าย']) and cells_value[1] != 'น้ำแข็ง':
                                 continue
                             
@@ -247,13 +304,13 @@ class DropBoxClient:
                                     central_rows.append(data)
                                     continue
                                 
-                            cell_value = sheet.cell_value(row_idx, 13) # ตรวจสอบค่าในคอลัมน์ N (ค่าใช้จ่าย)
+                            cell_value = cells_value[13] # ตรวจสอบค่าในคอลัมน์ N (ค่าใช้จ่าย)
                             if cell_value is None or (isinstance(cell_value, str) and not cell_value.strip()):
                                 continue
                             if isinstance(cell_value, (int, float)) and cell_value == 0:
                                 continue
                             
-                            cell_value = sheet.cell_value(row_idx, 1) #เอาแถวที่มีค่าเช่าออก
+                            cell_value = cells_value[1] #เอาแถวที่มีค่าเช่าออกและค่าน้ำปะปาออก
                             if cell_value is None or 'ค่าเช่า' in cell_value:
                                 continue
                             
@@ -275,17 +332,11 @@ class DropBoxClient:
         branch_result_df = pd.concat([pd.DataFrame(data= value[1:], columns=value[0][:-1] + ['branchkey']) for value in datas.values()], ignore_index=True)
         central_result_df = pd.DataFrame(central_rows, columns= ['Date', 'Items', 'Category', 'Expenses', 'Vat'])
         
-        branch_result_df['Date'] = pd.to_datetime(
-            branch_result_df['Date'],
-            unit= 'D',
-            origin = '1899-12-30'
-        )
-        
-        central_result_df['Date'] = pd.to_datetime(
-            central_result_df['Date'],
-            unit= 'D',
-            origin = '1899-12-30'
-        )
+        for dataframe in (branch_result_df, central_result_df):
+            dataframe['Date'] = pd.to_datetime(dataframe['Date'].map(
+                lambda value: pd.to_datetime(value, unit='D', origin='1899-12-30')
+                if isinstance(value, (int, float)) else value
+            ))
         
         branch_result_df.astype(
             {
@@ -346,7 +397,7 @@ class DropBoxClient:
         merged_df = merged_df[merged_df['_merge'] == 'right_only']
         merged_df = merged_df.loc[:, ['Date', 'Items_y', 'Category_y', 'Expenses', 'Vat_y']]
         merged_df.rename(columns={'Items_y': 'Items', 'Category_y': 'Category', 'Vat_y': 'Vat'}, inplace=True)
-        merged_df['branchkey'] = '0'
+        merged_df['branchkey'] = self.expense_folder_name['CK']
         
         result_df = pd.concat([branch_result_df, merged_df])
         result_df = self._filter_column_by_conditions(
@@ -363,8 +414,103 @@ class DropBoxClient:
         
         return result_df
     
-    def gathering_rental_datas(self):
-        return
+    def gathering_rental_datas(self) -> dict[str, pd.DataFrame]:
+        """Return non-null rental values in long format, keyed by worksheet name."""
+        item_to_group = {
+            'ค่าเช่า': 'ค่าเช่า',
+            'ค่าบริการส่วนกลาง': 'ค่าเช่า',
+            'ค่าบริการสาธารณูปโภค': 'ค่าเช่า',
+            'ค่าน้ำประปา': 'ค่าน้ำ',
+            'ค่าไฟฟ้า': 'ค่าไฟ',
+            'ค่าแก๊ส': 'ค่าแก๊ส',
+            'ค่าบริการล้างระบบปรับอากาศ': 'ค่าเช่า',
+            'ค่าซ่อมแซมบำรุงรักษา': 'ค่าซ่อมแซมบำรุง',
+            'ค่าเบี้ยประกันภัย': 'ค่าเช่า',
+            'อากรแสตมป์': 'ค่าเช่า',
+            'ภาษีที่ดิน': 'ค่าเช่า',
+            'ค่าบริการดูดควัน': 'ค่าเช่า',
+            'ค่าปรับจ่ายเกินกำหนด': 'ค่าเช่า',
+            'ค่าเบี้ยประกัน': 'ค่าเช่า',
+            'ภาษีที่ดินและสิ่งปลูกสร้าง': 'ค่าเช่า',
+            'ค่าประกันภัย': 'ค่าเช่า',
+            'เงินประกันค่าบริการ': 'ค่าเช่า',
+            'เงินประกันค่าเช่าสำนักงาน': 'ค่าเช่า',
+            'ค่าปรับ': 'ค่าเช่า',
+            'ค่าเบี้ยปรับล่าช้า': 'ค่าเช่า',
+            'ค่าใช้จ่ายเบ็ดเตล็ด': 'ค่าเช่า',
+            'ค่าบริการน้ำเย็น': 'ค่าเช่า',
+            'ค่าเช่าเครื่องล้างจาน': 'ค่าเช่าเครื่องล้างจาน',
+            'ส่วนลดค่าเช่า': 'ค่าเช่า',
+            'ส่วนลดค่าบริการสาธารณูปโภค': 'ค่าเช่า',
+            'ส่วนลดค่าบริการส่วนกลาง': 'ค่าเช่า',
+            'ส่วนลดค่าสาธารณูปโภค': 'ค่าเช่า',
+            'ส่วนลดค่าน้ำประปา': 'ค่าน้ำ',
+            'ส่วนลดค่าไฟฟ้า': 'ค่าไฟ',
+            'ส่วนลดค่าแก๊ส': 'ค่าแก๊ส',
+            'ส่วนลดค่าบริการล้างระบบปรับอากาศ': 'ค่าเช่า',
+            'ส่วนลดค่าซ่อมแซมบำรุงรักษา': 'ค่าซ่อมแซมบำรุง',
+            'ส่วนลดค่าเบี้ยประกันภัย': 'ค่าเช่า',
+            'ส่วนลดอากรแสตมป์': 'ค่าเช่า',
+            'ส่วนลดภาษีที่ดิน': 'ค่าเช่า',
+            'ส่วนลดค่าบริการดูดควัน': 'ค่าเช่า',
+            'ส่วนลดค่าปรับจ่ายเกินกำหนด': 'ค่าเช่า',
+            'ส่วนลดค่าเบี้ยประกัน': 'ค่าเช่า',
+            'ส่วนลดภาษีที่ดินและสิ่งปลูกสร้าง': 'ค่าเช่า',
+            'ส่วนลดค่าประกันภัย': 'ค่าเช่า',
+            'ส่วนลดเงินประกันค่าบริการ': 'ค่าเช่า',
+            'ส่วนลดเงินประกันค่าเช่าสำนักงาน': 'ค่าเช่า',
+            'ส่วนลดค่าปรับ': 'ค่าเช่า',
+            'ส่วนลดค่าเบี้ยปรับล่าช้า': 'ค่าเช่า',
+            'ส่วนลดค่าใช้จ่ายเบ็ดเตล็ด': 'ค่าเช่า',
+            'ส่วนลดค่าบริการน้ำเย็น': 'ค่าเช่า',
+            'ส่วนลดค่าเช่าเครื่องล้างจาน': 'ค่าเช่าเครื่องล้างจาน',
+        }
+        
+        def label(value):
+            return value.strip() if isinstance(value, str) else value
+
+        reports = []
+        for file in self.get_rental_folder_file():
+            with self._excel_sheets(file) as sheets:
+                for sheet_name, rows in sheets:
+                    source = f"{file.name} / {sheet_name}"
+                    for _ in range(3):
+                        next(rows, None)
+                    header = tuple(map(label, next(rows, ())))
+                    try:
+                        end = header.index("รวมเป็นเงิน", 2)
+                    except ValueError as exc:
+                        raise ValueError(f"{source}: ไม่พบหัวคอลัมน์ 'รวมเป็นเงิน' ในแถวที่ 4 หลังคอลัมน์ B") from exc
+
+                    data = []
+                    for row in rows:
+                        if row and label(row[0]) == "รวมทั้งปี":
+                            break
+                        data.append(row[:end])
+                    else:
+                        raise ValueError(f"{source}: ไม่พบแถว 'รวมทั้งปี' ในคอลัมน์ A")
+
+                    table = pd.DataFrame(data, columns=["Date", *header[1:end]])
+                    table["Date"] = table["Date"].ffill()
+                    table["Branch"] = sheet_name
+                    cleaned = table.melt(
+                        id_vars=["Date", "Branch"], var_name="Items", value_name="Values"
+                    ).dropna(subset=["Values"])
+                    reports.append(cleaned.query("Values != '-' & Values != 0"))
+
+        if not reports:
+            logger.warning("No rental .xlsx reports found for Buddhist year %s", self.year + 543)
+        
+        output = pd.concat(reports, ignore_index=True) if reports else pd.DataFrame(
+            columns=["Date", "Branch", "Items", "Values"]
+        )
+        
+        #grouping cost group and found some cost that dont have a date so I seperate it as a different df
+        output['group'] = output['Items'].map(lambda item: item_to_group.get(item, item))
+        no_date = output[output['Date'].isna()].copy()
+        output = output[output['Date'].notna()].copy()
+        
+        return output
     
     def gathering_withholding_datas(self, month: int = None):
         def branch_code_generator(file_name, prefix):
@@ -381,93 +527,107 @@ class DropBoxClient:
         sheet_name = f'{self.month_text} {str(self.year+543)[-2:]}'
         pd_dict = []
         for file in files:
-            _, response = self.dbx.files_download(file.path_lower)
             file_name = 'คิทเช่น' if  'คิทเช่น' in file.name else 'คูซีน'
-            with response as f:
-                xlsx_data = f.content
-                workbook = load_workbook(io.BytesIO(xlsx_data), read_only=True, data_only=True)
-                try:
-                    # normalize: ตัด space หัว-ท้าย, ยุบ space ซ้ำ, ไม่สน case
-                    normalize = lambda name: " ".join(name.split()).casefold()
-                    actual_name = next(
-                        (n for n in workbook.sheetnames if normalize(n) == normalize(sheet_name)),
-                        None,
-                    )
-                    if actual_name is None:
+            with self._excel_sheets(file) as sheets:
+                # normalize: ตัด space หัว-ท้าย, ยุบ space ซ้ำ, ไม่สน case
+                normalize = lambda name: " ".join(name.split()).casefold()
+                rows = next(
+                    (rows for name, rows in sheets if normalize(name) == normalize(sheet_name)),
+                    None,
+                )
+                if rows is None:
+                    continue
+
+                header = []
+                data_rows = []
+                for row in rows:
+                    if len(row) <= 3 or row[3] is None:
                         continue
 
-                    sheet = workbook[actual_name]
-                    header = []
-                    data_rows = []
-                    for row in sheet.iter_rows(values_only=True):
-                        if row[3] is None:
-                            continue
-                        
-                        if not header and 'ผู้ถูกหักภาษี ณ ที่จ่าย' in [cell for cell in row]:
-                            header = [cell for cell in row if cell is not None]
-                            continue
-                        
-                        row = [cell for cell in row if cell is not None]
-                        row = row if len(row) <= 6 else row[:-1]
-                        if len(row) != 6:
-                            row.insert(0, None)
-                            row.insert(1, None)
-                        data_rows.append(row if len(row) == 6 else row[:-1])
-                    
-                    #pandas datas reshaping
-                    df = pd.DataFrame(data_rows, columns= ['no', 'description', 'payment_type', 'date', 'amount', 'wht'])
-                    
-                    df = df[df['no'] != 'เลขที่ใบหัก ณ ที่จ่าย']
-                    df.reset_index(drop=True, inplace=True)
-                    
-                    mask = df['no'].isna()
-                    df.loc[mask, ['no', 'description']] =df[['no', 'description']].ffill()
-                    df['branchkey'] = df['no'].apply(lambda x: branch_code_generator(file_name, str(x[:3])))
-                    
-                    pd_dict.append((file_name, df))
-                finally:
-                    workbook.close()
+                    if not header and 'ผู้ถูกหักภาษี ณ ที่จ่าย' in row:
+                        header = [cell for cell in row if cell is not None]
+                        continue
+
+                    values = [cell for cell in row if cell is not None]
+                    values = values if len(values) <= 6 else values[:-1]
+                    if len(values) != 6:
+                        values.insert(0, None)
+                        values.insert(1, None)
+                    data_rows.append(values if len(values) == 6 else values[:-1])
+
+            df = pd.DataFrame(data_rows, columns= ['no', 'description', 'payment_type', 'date', 'amount', 'wht'])
+            df = df[df['no'] != 'เลขที่ใบหัก ณ ที่จ่าย']
+            df.reset_index(drop=True, inplace=True)
+
+            mask = df['no'].isna()
+            df.loc[mask, ['no', 'description']] =df[['no', 'description']].ffill()
+            df['branchkey'] = df['no'].apply(lambda x: branch_code_generator(file_name, str(x[:3])))
+
+            pd_dict.append((file_name, df))
         result_df = pd.concat([df for _, df in pd_dict], ignore_index=True)
         
         return result_df
     
     def complete_expense_data(self, expense_files: pd.DataFrame, withholding_files: pd.DataFrame):
-        # Implement the logic to complete expense data using withholding files
-        # This is a placeholder implementation and should be replaced with actual logic
-        
-        def convent_date_to_gregorian(date_value):
-            date_value_str = str(date_value)
-            if not date_value:
-                return date_value
-            try:
-                year = int(date_value_str[:4])
-                if year > 2500:
-                    date_value = f'{year-543}{date_value_str[4:]}'
-            except Exception as e:
-                print(f"Error converting date {date_value}: {e}")
-            return pd.to_datetime(date_value)
-        
+        """Adjust Expenses for a unique withholding match on date, branch and item text."""
+        def gregorian_day(value):
+            if pd.isna(value):
+                return pd.NaT
+            text = str(value).strip()
+            if re.match(r"^\d{4}[-/]", text) and int(text[:4]) > 2500:
+                text = f"{int(text[:4]) - 543}{text[4:]}"
+            return pd.Timestamp(text).normalize()
+
+        def branch_keys(frame):
+            return frame['branchkey'].astype('string').str.strip().str.replace(
+                r"^(\d+)\.0+$", r"\1", regex=True
+            )
+
+        result = expense_files.copy()
         if withholding_files.empty or expense_files.empty:
-            return pd.DataFrame()
-        
-        # Convert All Date to gregorian datetime
-        withholding_files['date'] = withholding_files['date'].apply(convent_date_to_gregorian)
-        
-        grab_datas = withholding_files[withholding_files['description'].str.contains('Grab', na=False)]
-        withholding_date = sorted(withholding_files['date'].unique())
-        
-        for d in withholding_date:
-            index_list = []
-            df_withholding = withholding_files[withholding_files['date'] == d]
-            df_expenses = expense_files[expense_files['Date'] == d]
-            
-            for idx, value in df_expenses['Items'].items():
-                if any(keyword in str(value) for keyword in df_withholding['description']):
-                    index_list.append({'index': idx, 'value': value})
-                    
-            print(f"Date: {d}, Matching Indexes: {index_list}")
-            
-        return pd.DataFrame()
+            return result
+
+        withholding = withholding_files.copy()
+        withholding['date'] = withholding['date'].map(gregorian_day)
+        groups = withholding.groupby([withholding['date'], branch_keys(withholding)])
+        amounts = result['Expenses'].tolist()
+
+        for position, (day, branch, item) in enumerate(zip(
+            result['Date'].map(gregorian_day), branch_keys(result), result['Items']
+        )):
+            if pd.isna(day) or pd.isna(branch) or not branch or not isinstance(item, str):
+                continue
+            key = (day, branch)
+            if key not in groups.indices:
+                continue
+
+            candidates = groups.get_group(key)
+            matches = [
+                wht for description, wht in zip(candidates['description'], candidates['wht'])
+                if isinstance(description, str) and description.strip() and description.strip() in item
+            ]
+            if len(matches) > 1:
+                logger.warning(
+                    "Multiple withholding matches for expense row %s (date=%s, branchkey=%s); amount unchanged",
+                    position + 1, day.date(), branch,
+                )
+                continue
+            if not matches:
+                continue
+
+            try:
+                wht = Decimal(str(matches[0]))
+                expense = Decimal(str(amounts[position]))
+            except InvalidOperation as exc:
+                raise ValueError(f"Invalid expense or withholding amount for expense row {position + 1}") from exc
+            if not wht.is_finite() or not expense.is_finite():
+                raise ValueError(f"Invalid expense or withholding amount for expense row {position + 1}")
+            coupon = Decimal("3") if "cashcoupon" in item.casefold() or "fooddeal" in item.casefold() else Decimal("0")
+            net = expense - coupon - wht * Decimal("1.07") + wht + coupon
+            amounts[position] = float(net.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+        result['Expenses'] = amounts #result คือ ไฟล์สุดท้ายหลังดึงแล้วครับ
+        return result
     
 class OneDriveClient:
     def __init__(self, year: int = None):
@@ -477,18 +637,117 @@ class OneDriveClient:
             client_credential=os.getenv("ONEDRIVE_CLIENT_SECRET"),
             authority=f"https://login.microsoftonline.com/{os.getenv('ONEDRIVE_TENANT_ID')}"
             )
+        
+    def get_token(self):
+        return self.app.acquire_token_for_client(
+            scopes=["https://graph.microsoft.com/.default"]
+        )
+        
+    def _download_excel_from_root_path(self, drive_path: str) -> Optional[bytes]:
+        response = requests.get(
+            f'https://graph.microsoft.com/v1.0/users/{os.getenv("ONEDRIVE_USER_ID")}/drive/root:/{drive_path}:/content',
+            headers={"Authorization": f"Bearer {self.get_token()['access_token']}"}
+        )
 
-    def get_client(self):
-        return self.app
+        if response.status_code != 200:
+            print(f"Error downloading file from OneDrive: {response.status_code}")
+            return None
+
+        content_type = response.headers.get('Content-Type', '')
+        if 'html' in content_type.lower() or 'json' in content_type.lower():
+            print(f"Invalid file content type from OneDrive: {content_type}")
+            return None
+
+        if not response.content.startswith(b'PK'):
+            print('Invalid Excel file payload (not a valid .xlsx/zip stream).')
+            return None
+
+        return response.content
+    
+    def gathering_salary_datas(self) -> Optional[pd.DataFrame]:
+        """Return salary, annual bonus, and SV deduction rows by branch."""
+        month_numbers = {datetime(2000, month, 1).strftime("%b"): month for month in range(1, 13)}
+        columns = ["branch", "year", "month", "service", "values", "type"]
+
+        def _monthly_rows(df: pd.DataFrame, row_type: str) -> list[dict]:
+            rows = []
+            month_columns = {}
+            for values in df.itertuples(index=False, name=None):
+                labels = [str(value).strip() if pd.notna(value) else "" for value in values]
+                header_months = {
+                    month_numbers[label]: position
+                    for position, label in enumerate(labels)
+                    if label in month_numbers
+                }
+                if header_months:
+                    month_columns = {
+                        month: (position, labels.index(f"{label}_SV") if f"{label}_SV" in labels else None)
+                        for label, month in month_numbers.items()
+                        if (position := header_months.get(month)) is not None
+                    }
+                    continue
+                if not month_columns or not labels[0]:
+                    continue
+
+                for month, (salary_column, service_column) in month_columns.items():
+                    rows.append({
+                        "branch": labels[0],
+                        "year": self.year,
+                        "month": month,
+                        "service": values[service_column] if service_column is not None else None,
+                        "values": values[salary_column],
+                        "type": row_type,
+                    })
+            return rows
+
+        def _bonus_rows(df: pd.DataFrame) -> list[dict]:
+            return [
+                {"branch": str(branch).strip(), "year": self.year, "month": None,
+                "service": None, "values": amount, "type": "bonus"}
+                for branch, amount in df.itertuples(index=False, name=None)
+                if pd.notna(branch) and str(branch).strip()
+            ]
+
+        def _cleaning_data(df: pd.DataFrame) -> pd.DataFrame:
+            rows = [
+                *_monthly_rows(df.iloc[:, 0:13], "salary"),
+                *(_bonus_rows(df.iloc[:, 14:16]) if df.shape[1] > 15 else []),
+                *_monthly_rows(df.iloc[:, 17:30], "other"),
+            ]
+            result = pd.DataFrame(rows, columns=columns)
+            result[["service", "values"]] = result[["service", "values"]].apply(pd.to_numeric, errors="coerce")
+            result["month"] = result["month"].astype("Int64")
+            return result.dropna(subset=["service", "values"], how="all").reset_index(drop=True)
+        
+        file_path = f"Human Resource/ตารางข้อมูลเงินเดือนรวม.xlsx"
+        content = self._download_excel_from_root_path(file_path)
+        if content is None:
+            logging.error("Failed to download salary data from OneDrive.")
+            return None
+
+        else:
+            sheets = pd.read_excel(io.BytesIO(content), sheet_name=None, header=None)
+            sheet_name = str(self.year)
+            if sheet_name not in sheets:
+                if len(sheets) != 1:
+                    raise ValueError(
+                        f"Salary workbook must contain sheet '{sheet_name}' or exactly one sheet; found {list(sheets)}"
+                    )
+                sheet_name = next(iter(sheets))
+            return _cleaning_data(sheets[sheet_name])
     
 if __name__ == "__main__":
     dbx_client = DropBoxClient(month=10)
-    onedrive_client = OneDriveClient().get_client()
-    # rental_files = dbx_client.get_rental_folder_file()
-    completed_expense_data = dbx_client.complete_expense_data(
-        dbx_client.gathering_expenses_datas(), 
-        dbx_client.gathering_withholding_datas()
-    )
+    onedrive_client = OneDriveClient()
+    salary_reports = onedrive_client.gathering_salary_datas()
+    salary_reports.to_excel("salary_reports2.xlsx", index=False)
+    # rental_reports = dbx_client.gathering_rental_datas()
+    # # rental_reports.to_excel("rental_reports.xlsx", index=False)
+
+    # completed_expense_data = dbx_client.complete_expense_data(
+    #     dbx_client.gathering_expenses_datas(),
+    #     dbx_client.gathering_withholding_datas()
+    # )
     
     # for file_name, data in expense_files.items():
     #     print(f"File: {file_name}")

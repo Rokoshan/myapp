@@ -10,7 +10,9 @@ import asyncio
 import base64
 import html
 import logging
+import os
 import sys
+from pathlib import Path
 
 from playwright.async_api import async_playwright
 
@@ -24,6 +26,7 @@ CONTENT_HEIGHT = (297 - 2 * MARGIN_MM) * PX_PER_MM
 PAGE_HEIGHT = CONTENT_HEIGHT - 4
 READABLE_SCALE = 0.4
 logger = logging.getLogger("app.services.recipe_pdf")
+DEFAULT_LOGO_DIR = Path(__file__).resolve().parent.parent / "templates"
 STATUS = {"DRAFT": "ร่าง", "PUBLISHED": "ใช้งาน", "DISCARDED": "ยกเลิก"}
 TYPE = {"CENTRAL_KITCHEN": "ครัวกลาง", "BRANCH": "สาขา"}
 
@@ -36,6 +39,7 @@ body { font-family: "Sarabun", Tahoma, "Loma", "Garuda", Arial, sans-serif; font
 .sheet { display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
 .top { display: flex; gap: 14px; align-items: stretch; border-bottom: 2px solid #1f4e6b; padding-bottom: 10px; }
 .info { flex: 1; min-width: 0; }
+.logo { display: block; width: 22mm; height: 22mm; object-fit: contain; margin-bottom: 6px; }
 .meta { color: #5b6b78; font-size: 10px; }
 h1 { font-size: 22px; margin: 2px 0 8px; line-height: 1.25; word-break: break-word; }
 h2 { font-size: 13px; margin: 0 0 4px; color: #1f4e6b; }
@@ -75,6 +79,19 @@ def qty(value) -> str:
     return "0" if text in ("", "-0") else text
 
 
+def _read_logo() -> bytes:
+    directory = os.environ.get("RECIPE_PDF_LOGO_DIR")
+    if directory is not None and not directory.strip():
+        raise ValueError("RECIPE_PDF_LOGO_DIR must not be empty")
+    logo_dir = Path(directory) if directory is not None else DEFAULT_LOGO_DIR
+    for name in ("haveazeed.jpg", "haveazeed.jpeg"):
+        try:
+            return (logo_dir / name).read_bytes()
+        except FileNotFoundError:
+            continue
+    raise FileNotFoundError(f"Recipe PDF logo not found in {logo_dir}: expected haveazeed.jpg or haveazeed.jpeg")
+
+
 def build_recipe_html(data: dict) -> str:
     """data: recipe, version, image (bytes, content_type) | None, generated_at, generated_by,
     display_names ({material code: PDF name}, optional). The sheet shows no costs."""
@@ -83,6 +100,7 @@ def build_recipe_html(data: dict) -> str:
     ingredients = formula.get("ingredients") or []
     unit = version["output_unit_code"]
     display_names = data.get("display_names") or {}
+    is_branch = recipe["recipe_type"] == "BRANCH"
 
     meta = [recipe["recipe_code"], f"V{version['version_no']}", STATUS.get(version["status"], version["status"]),
             f"สูตร{TYPE.get(recipe['recipe_type'], recipe['recipe_type'])}"]
@@ -95,13 +113,17 @@ def build_recipe_html(data: dict) -> str:
 
     parts = ['<!doctype html><html lang="th"><head><meta charset="utf-8">',
              f"<title>{_e(version['recipe_name'])}</title><style>{STYLE}</style></head><body>",
-             '<div class="page"><div class="sheet">', '<div class="top"><div class="info">',
-             f'<div class="meta">{_e(" · ".join(meta))}</div>', f"<h1>{_e(version['recipe_name'])}</h1>",
-             '<div class="facts">',
+             '<div class="page"><div class="sheet">', '<div class="top"><div class="info">']
+    if is_branch:
+        logo = base64.b64encode(_read_logo()).decode()
+        parts.append(f'<img class="logo" alt="Have a Zeed" src="data:image/jpeg;base64,{logo}">')
+    else:
+        parts.append(f'<div class="meta">{_e(" · ".join(meta))}</div>')
+    parts.extend([f"<h1>{_e(version['recipe_name'])}</h1>", '<div class="facts">',
              f'<div class="fact"><div class="label">ปริมาณผลผลิต</div><div class="value">'
              f"{_e(qty(version['output_quantity']))}</div></div>",
              f'<div class="fact"><div class="label">หน่วยผลิต</div><div class="value">{_e(unit)}</div></div>',
-             "</div></div>"]
+             "</div></div>"])
     if data.get("image"):
         content, content_type = data["image"]
         parts.append(f'<div class="photo"><img alt="" src="data:{_e(content_type)};base64,'
@@ -127,7 +149,8 @@ def build_recipe_html(data: dict) -> str:
     steps = "<ol>" + "".join(f"<li>{_e(step)}</li>" for step in instructions) + "</ol>" if instructions else ""
     parts.append(f'<div class="box instructions"><h2>วิธีทำ</h2><div class="frame">{steps}</div></div>')
     parts.append(f'<div class="box notes"><h2>หมายเหตุ</h2><div class="frame">{_e(formula.get("note"))}</div></div>')
-    parts.append(f'<div class="foot">พิมพ์เมื่อ {data["generated_at"]:%d/%m/%Y %H:%M} โดย {_e(data["generated_by"])}'
+    footer_code = f"{_e(recipe['recipe_code'])} V{_e(version['version_no'])} " if is_branch else ""
+    parts.append(f'<div class="foot">{footer_code}พิมพ์เมื่อ {data["generated_at"]:%d/%m/%Y %H:%M} โดย {_e(data["generated_by"])}'
                  "</div></div></div></body></html>")
     return "".join(parts)
 

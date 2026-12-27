@@ -27,7 +27,8 @@ Portal ingredient writes require admin; recipe permissions are view/edit/publish
 Data scopes scope.central_kitchen / scope.branch limit recipe types (none set = both);
 admins manage accounts at /api/v1/admin/users.
 Food cost (food_cost.view + scope): /api/v1/food-cost/central-kitchen and /branch; see app/food_cost_api.py.
-Promotion set menus (read food_cost.view, write recipes.edit; scope.branch): /api/v1/set-menus; see app/set_menu_api.py.
+Promotion set menus (portal admin): /api/v1/set-menus; see app/set_menu_api.py.
+Recipe PDF display names (portal admin): /api/v1/recipe-display-names.
 Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
 Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-branches; see app/weekly_orders_api.py.
 Order templates (portal admin): /api/v1/order-templates; see app/order_template_api.py.
@@ -138,6 +139,9 @@ def require_admin_key(request: Request, key: Annotated[str | None, Security(api_
 def require_recipe_key(request: Request, key: Annotated[str | None, Security(api_key_header)]):
     if request.cookies.get(COOKIE):
         path = request.url.path
+        if "/recipe-display-names" in path:
+            require_permission(request, admin=True)
+            return
         permission = "recipes.view"
         if request.method not in ("GET", "HEAD"):
             if path.endswith(("/publish", "/discard", "/costings")):

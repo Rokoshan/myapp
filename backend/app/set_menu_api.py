@@ -1,13 +1,13 @@
 """Promotion set menu definitions for the Food Cost page.
 
-Read: food_cost.view + scope.branch. Write: recipes.edit + scope.branch.
+Settings page: every endpoint requires a portal admin.
 GET /api/v1/set-menus: defined sets with component names, recipe unit costs and the standard set cost
     (options charged extra on the latest month's bills are excluded and listed as upcharge_options).
 GET /api/v1/set-menus/detected?year=&month=: sets found on the month's bills (rows followed by components
     whose name ends with **) with the components customers actually received; helps define new sets.
 PUT /api/v1/set-menus/{set_code}: create or replace a set (lines sharing choice_group = pick one of them).
 DELETE /api/v1/set-menus/{set_code}
-GET /api/v1/set-menus/not-sets: detected codes marked "not a set" (admin only to change):
+GET /api/v1/set-menus/not-sets: detected codes marked "not a set":
 PUT/DELETE /api/v1/set-menus/not-sets/{product_code}. Food Cost then reports them as ordinary menus.
 """
 
@@ -17,8 +17,8 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.food_cost_api import _authorize, _json, _month_range, food_cost_percent
-from app.portal_auth import SCOPE_BRANCH, require_permission
+from app.food_cost_api import _json, _month_range, food_cost_percent
+from app.portal_auth import require_permission
 from app.repositories.food_cost_repository import FoodCostRepository
 from app.repositories.recipe_repository import open_connection
 from app.services.recipe_costing import quantize, to_decimal
@@ -47,11 +47,8 @@ class NotSetIn(BaseModel):
     product_name: Annotated[Text, StringConstraints(max_length=255)] | None = None
 
 
-def _authorize_write(request: Request) -> dict:
-    user = require_permission(request, "recipes.edit")
-    if SCOPE_BRANCH not in user["permissions"]:
-        raise HTTPException(403, "ไม่มีสิทธิ์เข้าถึงข้อมูลของสาขา")
-    return user
+def _authorize(request: Request) -> dict:
+    return require_permission(request, admin=True)
 
 
 def _names(repo: FoodCostRepository, recipes: list[dict]) -> dict[str, dict]:
@@ -66,7 +63,7 @@ def _names(repo: FoodCostRepository, recipes: list[dict]) -> dict[str, dict]:
 @router.get("")
 def list_set_menus(request: Request, response: Response):
     """Standard costs treat options charged extra on the latest snapshot month's bills as upcharges."""
-    _authorize(request, SCOPE_BRANCH)
+    _authorize(request)
     with open_connection() as connection:
         repo = FoodCostRepository(connection)
         sets = repo.list_sets()
@@ -103,7 +100,7 @@ def detected_set_menus(
     month: Annotated[int | None, Query(ge=1, le=12)] = None,
 ):
     """Sets sold in the month (default: latest product snapshot month) with their recorded components."""
-    _authorize(request, SCOPE_BRANCH)
+    _authorize(request)
     if (year is None) != (month is None):
         raise HTTPException(422, "ต้องระบุ year และ month พร้อมกัน")
     today = thai_today()
@@ -138,7 +135,7 @@ def detected_set_menus(
 @router.get("/not-sets")
 def list_not_sets(request: Request, response: Response):
     """Detected sets an admin marked as not a set (Food Cost treats them as ordinary menus)."""
-    _authorize(request, SCOPE_BRANCH)
+    _authorize(request)
     with open_connection() as connection:
         items = FoodCostRepository(connection).list_not_sets()
     response.headers["Cache-Control"] = "no-store"
@@ -147,7 +144,7 @@ def list_not_sets(request: Request, response: Response):
 
 @router.put("/not-sets/{product_code}")
 def mark_not_set(request: Request, product_code: SetCode, data: NotSetIn):
-    user = require_permission(request, admin=True)
+    user = _authorize(request)
     product_code = product_code.strip()
     with open_connection() as connection:
         if not FoodCostRepository(connection).mark_not_set(product_code, data.product_name or None,
@@ -158,7 +155,7 @@ def mark_not_set(request: Request, product_code: SetCode, data: NotSetIn):
 
 @router.delete("/not-sets/{product_code}", status_code=204)
 def unmark_not_set(request: Request, product_code: SetCode):
-    require_permission(request, admin=True)
+    _authorize(request)
     with open_connection() as connection:
         if not FoodCostRepository(connection).unmark_not_set(product_code.strip()):
             raise HTTPException(404, "ไม่พบรายการ")
@@ -167,7 +164,7 @@ def unmark_not_set(request: Request, product_code: SetCode):
 
 @router.put("/{set_code}")
 def save_set_menu(request: Request, set_code: SetCode, data: SetMenuIn):
-    user = _authorize_write(request)
+    user = _authorize(request)
     set_code = set_code.strip()
     if any(line.product_code == set_code for line in data.items):
         raise HTTPException(422, "ส่วนประกอบต้องไม่ใช่รหัส Set เดียวกัน")
@@ -181,7 +178,7 @@ def save_set_menu(request: Request, set_code: SetCode, data: SetMenuIn):
 
 @router.delete("/{set_code}", status_code=204)
 def delete_set_menu(request: Request, set_code: SetCode):
-    _authorize_write(request)
+    _authorize(request)
     with open_connection() as connection:
         if not FoodCostRepository(connection).delete_set(set_code.strip()):
             raise HTTPException(404, "ไม่พบ Set Menu")

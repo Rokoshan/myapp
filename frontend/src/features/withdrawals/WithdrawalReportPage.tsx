@@ -64,6 +64,8 @@ interface WithdrawalSummary {
   withdrawal_percent: string | null
   line_count: number
   item_count: number
+  opening_amount?: string
+  average_food_cost_percent?: string | null
 }
 interface BranchSummary extends WithdrawalSummary {
   branch_key: string
@@ -82,6 +84,7 @@ interface WithdrawalResponse extends WithdrawalSummary {
   end_date: string
   shop?: string | null
   shops?: Shop[]
+  opening_date?: string
   branches?: BranchSummary[]
   branch_total?: WithdrawalSummary
   groups: OrderFromGroup[]
@@ -197,14 +200,14 @@ function WithdrawalCharts({ data }: { data: WithdrawalResponse }) {
       share: group.share_of_total, salesShare: group.share_of_sales }))
   rows.sort((a, b) => Number(b.value) - Number(a.value))
   return (
-    <Flex wrap gap={16}>
-      <Card size="small" title="มูลค่าเบิกเทียบยอดขายสุทธิ" style={{ flex: '1 1 320px', minWidth: 0 }}>
+    <Flex wrap gap={16} align="flex-start">
+      <Card size="small" title="มูลค่าเบิกเทียบยอดขายสุทธิ" style={{ flex: '1 1 240px', maxWidth: 380, minWidth: 0 }}>
         <AmountBars title="มูลค่าเบิกเทียบยอดขายสุทธิ" rows={[
           { label: 'มูลค่าเบิก', value: data.withdrawal_amount, color: token.colorPrimary },
           { label: 'ยอดขายสุทธิ', value: data.sales_net, color: token.colorSuccess },
         ]} />
       </Card>
-      <Card size="small" title="เปรียบเทียบมูลค่าเบิก" style={{ flex: '1 1 360px', minWidth: 0 }}>
+      <Card size="small" title="เปรียบเทียบมูลค่าเบิก" style={{ flex: '3 1 480px', minWidth: 0 }}>
         <Flex vertical gap={12}>
           <Segmented value={dimension} onChange={setDimension} options={[
             { value: 'source', label: 'ตามแหล่งสั่ง' },
@@ -329,12 +332,15 @@ function PdfDownload({ data }: { data: WithdrawalResponse }) {
   )
 }
 
-function ReportTotals({ data }: { data: WithdrawalSummary }) {
+function ReportTotals({ data, foodCostTitle = 'Food Cost' }: { data: WithdrawalSummary; foodCostTitle?: string }) {
   return (
     <Space wrap size={28}>
+      {data.opening_amount != null && <Statistic title="ยอดยกมา" value={money(data.opening_amount)} suffix="บาท" />}
       <Statistic title="มูลค่าเบิก" value={money(data.withdrawal_amount)} suffix="บาท" />
       <Statistic title="ยอดขายสุทธิ" value={money(data.sales_net)} suffix="บาท" />
       <Statistic title="เบิกเทียบยอดขาย" value={percent(data.withdrawal_percent)} />
+      {data.average_food_cost_percent !== undefined &&
+        <Statistic title={foodCostTitle} value={percent(data.average_food_cost_percent)} />}
       <Statistic title="รายการ" value={data.item_count} />
     </Space>
   )
@@ -366,11 +372,16 @@ function BranchReport({ period }: { period: WithdrawalPeriod }) {
   const columns: ColumnsType<BranchSummary> = [
     { title: 'สาขา', dataIndex: 'branch_name', render: (name: string, row) => (
       <Space size={4}>{name}<Tag>{row.short_name}</Tag></Space>) },
+    { title: 'ยอดยกมา', dataIndex: 'opening_amount', align: 'right', render: money },
     { title: 'มูลค่าเบิก', dataIndex: 'withdrawal_amount', align: 'right', render: money },
     { title: 'ยอดขายสุทธิ', dataIndex: 'sales_net', align: 'right', render: money },
     { title: '% เบิกต่อยอดขาย', dataIndex: 'withdrawal_percent', align: 'right', render: percent },
+    { title: 'Food Cost', dataIndex: 'average_food_cost_percent', align: 'right',
+      render: (value: string | null | undefined) => percent(value ?? null) },
     { title: 'รายการ', dataIndex: 'item_count', align: 'right' },
   ]
+  const openingNote = data?.opening_date
+    ? `ยอดยกมา = มูลค่าใบยกยอดสินค้า ณ ${dayjs(data.opening_date).format('DD/MM/BBBB')} · ` : ''
 
   return (
     <Card title="Branch" loading={query.isLoading && !data}>
@@ -387,21 +398,29 @@ function BranchReport({ period }: { period: WithdrawalPeriod }) {
             })),
           ]} />
         </Space>
-        <ReportTotals data={shop ? data : data.branch_total ?? data} />
+        <ReportTotals data={shop ? data : data.branch_total ?? data}
+          foodCostTitle={shop ? 'Food Cost' : 'ต้นทุนเฉลี่ยรวม'} />
+        <Typography.Text type="secondary">
+          {openingNote}Food Cost = Σ(ต้นทุนสูตรปัจจุบัน × จำนวนขายในช่วง) / Σ(ราคาทานที่ร้าน × จำนวนขาย) เหมือนหน้า Food Cost
+        </Typography.Text>
         <PdfDownload data={data} />
         <WithdrawalCharts data={data} />
         <Breakdown groups={data.groups} scope="BRANCH" shop={shop} />
         {!shop && <Table<BranchSummary> rowKey="branch_key" dataSource={branches} columns={columns}
-          pagination={false} scroll={{ x: 720 }} size="small"
+          pagination={false} scroll={{ x: 960 }} size="small"
           summary={() => {
             const total = data.branch_total
             return total ? (
               <Table.Summary.Row>
                 <Table.Summary.Cell index={0}><b>รวมทุกสาขา</b></Table.Summary.Cell>
-                <Table.Summary.Cell index={1} align="right"><b>{money(total.withdrawal_amount)}</b></Table.Summary.Cell>
-                <Table.Summary.Cell index={2} align="right"><b>{money(total.sales_net)}</b></Table.Summary.Cell>
-                <Table.Summary.Cell index={3} align="right"><b>{percent(total.withdrawal_percent)}</b></Table.Summary.Cell>
-                <Table.Summary.Cell index={4} align="right"><b>{total.item_count}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={1} align="right"><b>{money(total.opening_amount)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={2} align="right"><b>{money(total.withdrawal_amount)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={3} align="right"><b>{money(total.sales_net)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={4} align="right"><b>{percent(total.withdrawal_percent)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={5} align="right">
+                  <b title="ต้นทุนเฉลี่ยรวม">{percent(total.average_food_cost_percent ?? null)}</b>
+                </Table.Summary.Cell>
+                <Table.Summary.Cell index={6} align="right"><b>{total.item_count}</b></Table.Summary.Cell>
               </Table.Summary.Row>
             ) : null
           }} />}

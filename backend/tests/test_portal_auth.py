@@ -104,6 +104,17 @@ class PortalAuthTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/v1/ingredient-prices", json={}, headers=headers).status_code, 403)
         self.service.create_recipe.assert_not_called()
 
+    def test_pdf_display_names_are_admin_only(self):
+        self.service.repo.list_display_names.return_value = []
+        for username in ("viewer", "editor"):
+            headers = self.login(username)
+            self.assertEqual(self.client.get("/api/v1/recipe-display-names").status_code, 403)
+            self.assertEqual(self.client.post("/api/v1/recipe-display-names/import/preview",
+                                              headers=headers).status_code, 403)
+            self.client.cookies.clear()
+        self.login("admin")
+        self.assertEqual(self.client.get("/api/v1/recipe-display-names").status_code, 200)
+
     def test_editor_write_requires_csrf_and_cannot_publish(self):
         headers = self.login("editor")
         body = {"recipe_code": "R1", "recipe_type": "BRANCH"}

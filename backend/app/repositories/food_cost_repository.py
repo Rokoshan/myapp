@@ -135,6 +135,13 @@ class FoodCostRepository(SetMenuRepository):
             f"WHERE bill_date >= %s AND bill_date < %s AND branch_key IN ({marks}) GROUP BY branch_key",
             (start, end, *branch_keys))
 
+    def branch_carry_forward(self, day: date) -> list[dict]:
+        """Value of the carry-forward (ใบยกยอดสินค้า) dated `day` per branch, Central Kitchen excluded."""
+        return self._all(
+            "SELECT branch, SUM(qty * COALESCE(material_cost, 0)) AS amount FROM document_transactions "
+            "WHERE document_type = 'ใบยกยอดสินค้า' AND document_date = %s AND branch <> 'Central Kitchen' "
+            "GROUP BY branch", (day,))
+
     def monthly_withdrawals(self, start: date, end: date, scope: str) -> list[dict]:
         """Aggregate withdrawal lines in [start, end). Central Kitchen counts only transfers out of Central Kitchen;
         its direct receipts (ใบรับสินค้าตรง) are stock coming in, not withdrawals."""

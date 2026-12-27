@@ -68,12 +68,12 @@ export function AppLayout() {
       !!user?.admin && link('/ingredients', 'Ingredients'),
       has('material_cost.view') && link('/material-cost', 'Material Cost'),
     ]),
-    ...group('settings-group', 'Settings', [
-      has('recipes.view') && link('/recipe-display-names', 'Name in PDF'),
-      has('food_cost.view') && has('scope.branch') && link('/set-menus', 'Set Menu'),
-      !!user?.admin && link('/order-templates', 'Order From'),
-      !!user?.admin && link('/stock-display-units', 'Stock Display Unit'),
-      !!user?.admin && link('/stock-continuity-exclusions', 'Sales Continuity'),
+    ...group('settings-group', 'Settings', !user?.admin ? [] : [
+      link('/recipe-display-names', 'Name in PDF'),
+      link('/set-menus', 'Set Menu'),
+      link('/order-templates', 'Order From'),
+      link('/stock-display-units', 'Stock Display Unit'),
+      link('/stock-continuity-exclusions', 'Sales Continuity'),
     ]),
     ...(user?.admin ? [link('/users', 'Users')] : []),
   ]

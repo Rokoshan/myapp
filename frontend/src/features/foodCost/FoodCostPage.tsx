@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Alert, Badge, Button, Card, Collapse, DatePicker, Empty, Flex, Input, Radio, Skeleton, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api } from '../../api/client'
 import type { RecipeType } from '../../api/types'
@@ -115,10 +115,15 @@ function percentTag(value: string | null | undefined) {
   return <Tag color={percent > 35 ? 'red' : percent > 30 ? 'orange' : 'green'}>{formatMoney(value)}%</Tag>
 }
 
+function SetMenuLink({ children }: { children: ReactNode }) {
+  const isAdmin = useUser()?.admin ?? false
+  return isAdmin ? <Link to="/set-menus">{children}</Link> : <>{children}</>
+}
+
 function RecipeCodeLink({ row }: { row: { recipe_id?: number; recipe_code?: string; product_code?: string; is_set?: boolean } }) {
   const canView = usePermission('recipes.view')
   const code = row.recipe_code ?? row.product_code
-  if (row.is_set) return <Link to="/set-menus">{code}</Link>
+  if (row.is_set) return <SetMenuLink>{code}</SetMenuLink>
   return canView && row.recipe_id ? <Link to={`/recipes/${row.recipe_id}`}>{code}</Link> : <>{code}</>
 }
 
@@ -225,7 +230,7 @@ const menuColumns = (totals: Totals): ColumnsType<MenuItem> => [
 const unrecipedColumns = (totals: Totals): ColumnsType<MenuItem> => [
   { title: 'รหัสสินค้า', dataIndex: 'product_code', width: 130, sorter: (a, b) => a.product_code.localeCompare(b.product_code) },
   { title: 'ชื่อเมนู', dataIndex: 'product_name', render: (name: string | null, row) => (
-    <Space size={4}>{name ?? '-'}{row.has_components && <Link to="/set-menus"><Tag color="purple">Set ยังไม่กำหนด</Tag></Link>}</Space>),
+    <Space size={4}>{name ?? '-'}{row.has_components && <SetMenuLink><Tag color="purple">Set ยังไม่กำหนด</Tag></SetMenuLink>}</Space>),
     sorter: (a, b) => (a.product_name ?? '').localeCompare(b.product_name ?? '', 'th') },
   { title: 'ราคาขาย (ทานที่ร้าน)', dataIndex: 'price_eat_in', align: 'right', width: 150, render: formatMoney,
     sorter: byNumber('price_eat_in') },
@@ -408,7 +413,7 @@ function BranchCost() {
       {isAdmin && exclusionsOpen && <ExclusionsModal onClose={() => setExclusionsOpen(false)} />}
       <Card title="เมนูที่มีสูตร (แยกตามหมวดหมู่)" loading={query.isLoading && !data} extra={
         <Space wrap>
-        <Link to="/set-menus">จัดการ Set Menu</Link>
+        {isAdmin && <Link to="/set-menus">จัดการ Set Menu</Link>}
         <Radio.Group optionType="button" buttonStyle="solid" value={menuView}
           onChange={(e) => setMenuView(e.target.value)}
           options={[

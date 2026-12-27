@@ -168,6 +168,41 @@ class FoodCostApiTests(unittest.TestCase):
         self.repo.monthly_withdrawals.assert_called_once_with(date(2026, 11, 28), date(2026, 12, 11), "BRANCH")
         self.repo.monthly_net_sales_by_branch.assert_called_once_with(date(2026, 11, 28), date(2026, 12, 11), ["7"])
 
+    def test_branch_withdrawals_include_opening_and_food_cost_per_branch_and_total(self):
+        self.repo.sales_shops.return_value = [
+            {"branch_key": "7", "short_name": "T21", "branch": "Terminal 21", "branch_thai": None},
+            {"branch_key": "8", "short_name": "SQ", "branch": "Siam Square", "branch_thai": None}]
+        self.repo.monthly_withdrawals.return_value = []
+        self.repo.monthly_net_sales_by_branch.return_value = []
+        self.repo.branch_carry_forward.return_value = [
+            {"branch": "Terminal 21", "amount": Decimal("150.5")}, {"branch": "SQ", "amount": Decimal("49.5")}]
+        self.repo.snapshot_months.return_value = [{"year": 2026, "month": 11}]
+        self.repo.snapshot_products.return_value = [
+            {"product_code": "FO1", "group_name": "Food", "department_name": "Noodle", "price_eat_in": 100}]
+        self.repo.recipe_costs.return_value = [recipe("FO1", "ผัดไทย", "30"), recipe("FO2", "ข้าว", "50")]
+        self.repo.snapshot_products.return_value.append(
+            {"product_code": "FO2", "group_name": "Food", "department_name": "Rice", "price_eat_in": 100})
+        self.repo.monthly_sales_by_branch.return_value = [
+            {"branch_key": "7", "product_code": "FO1", "product_name": "ผัดไทย", "quantity": Decimal(1),
+             "amount": Decimal(100)},
+            {"branch_key": "8", "product_code": "FO2", "product_name": "ข้าว", "quantity": Decimal(1),
+             "amount": Decimal(100)}]
+        self.login("both")
+        url = "/api/v1/food-cost/withdrawals?scope=BRANCH&start_date=2026-11-15&end_date=2026-12-10"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.repo.branch_carry_forward.assert_called_once_with(date(2026, 11, 1))
+        self.repo.monthly_sales_by_branch.assert_called_once_with(date(2026, 11, 15), date(2026, 12, 11))
+        self.assertEqual(body["opening_date"], "2026-11-01")
+        self.assertEqual([(b["branch_key"], b["opening_amount"], b["average_food_cost_percent"])
+                          for b in body["branches"]], [("8", "49.5", "50"), ("7", "150.5", "30")])
+        self.assertEqual((body["branch_total"]["opening_amount"], body["branch_total"]["average_food_cost_percent"]),
+                         ("200", "40"))
+        self.assertEqual((body["opening_amount"], body["average_food_cost_percent"]), ("200", "40"))
+        body = self.client.get(url + "&shop=7").json()
+        self.assertEqual((body["opening_amount"], body["average_food_cost_percent"]), ("150.5", "30"))
+
     def test_withdrawal_report_rejects_invalid_date_ranges(self):
         self.login("both")
         path = "/api/v1/food-cost/withdrawals"
@@ -544,13 +579,18 @@ class FoodCostApiTests(unittest.TestCase):
             self.assertIsNone(summary["average_food_cost_percent"])
             self.assertEqual(summary["groups"], [])
 
-    def test_set_menu_save_requires_edit_and_validates(self):
+    def test_set_menu_save_is_admin_only_and_validates(self):
         body = {"set_name": "เซ็ต", "items": [{"product_code": "FO1", "choice_group": " "},
                                                {"product_code": "FO2", "choice_group": "main", "quantity": "2"}]}
-        headers = self.login("both")
-        self.assertEqual(self.client.put("/api/v1/set-menus/PM1", json=body, headers=headers).status_code, 403)
-        self.client.cookies.clear()
-        headers = self.login("editor")
+        save_user("admin", self.password, True, [])
+        for username in ("both", "editor"):
+            headers = self.login(username)
+            self.assertEqual(self.client.put("/api/v1/set-menus/PM1", json=body, headers=headers).status_code, 403)
+            self.assertEqual(self.client.delete("/api/v1/set-menus/PM1", headers=headers).status_code, 403)
+            for path in ("", "/detected", "/not-sets"):
+                self.assertEqual(self.client.get(f"/api/v1/set-menus{path}").status_code, 403)
+            self.client.cookies.clear()
+        headers = self.login("admin")
         self.assertEqual(self.client.put("/api/v1/set-menus/PM1", json={**body, "items": []},
                                          headers=headers).status_code, 422)
         self.assertEqual(self.client.put("/api/v1/set-menus/PM1", json={"items": [{"product_code": "PM1"}]},
@@ -560,7 +600,7 @@ class FoodCostApiTests(unittest.TestCase):
         self.repo.save_set.assert_called_once_with(
             "PM1", "เซ็ต", None, True,
             [{"product_code": "FO1", "choice_group": None, "quantity": Decimal(1)},
-             {"product_code": "FO2", "choice_group": "main", "quantity": Decimal(2)}], "editor")
+             {"product_code": "FO2", "choice_group": "main", "quantity": Decimal(2)}], "admin")
 
     def test_detected_set_menus_lists_recorded_components(self):
         self.repo.snapshot_months.return_value = [{"year": 2026, "month": 11}]
@@ -571,7 +611,8 @@ class FoodCostApiTests(unittest.TestCase):
              "total_price": Decimal(300)},
             {"bill_id": "B1", "product_no": 2, "product_code": "FO1", "product_name": "ส้มตำ**",
              "quantity": Decimal(2), "total_price": Decimal(0)}]
-        self.login("both")
+        save_user("admin", self.password, True, [])
+        self.login("admin")
         body = self.client.get("/api/v1/set-menus/detected").json()
         self.repo.set_component_rows.assert_called_once_with(date(2026, 11, 1), date(2026, 12, 1))
         item = body["items"][0]
@@ -627,7 +668,8 @@ class FoodCostApiTests(unittest.TestCase):
             line("B2", 3, "FO2", "ไก่ย่าง**"), line("B2", 4, "DR2", "กาแฟ**", 40)]
         self.repo.monthly_sales.return_value = [
             {"product_code": "PM5", "product_name": "เซ็ตกุ้ง", "quantity": Decimal(2), "amount": Decimal(400)}]
-        self.login("both")
+        save_user("admin", self.password, True, [])
+        self.login("admin")
 
         body = self.client.get("/api/v1/set-menus").json()
         pm5 = body["items"][0]

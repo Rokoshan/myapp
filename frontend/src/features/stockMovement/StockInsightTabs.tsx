@@ -207,12 +207,15 @@ export function ContinuityTab({ year, month, branchKey, search }: Props) {
   ]
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Typography.Text type="secondary">
-        นับเฉพาะวันที่สาขามีบิล (รวมยอดขายและ stockonly ไม่รวมรายการย่อยของเซ็ต) · ติดป้าย ควรตรวจสอบ เมื่อช่วงที่ไม่ได้ขายยาวผิดปกติจนไม่น่าเกิดโดยบังเอิญ
+        นับเฉพาะวันที่สาขามีบิล (รวมยอดขายและ stockonly ไม่รวมรายการย่อยของเซ็ต)
         (ทดสอบทางสถิติ ควบคุมผลบวกลวง {data?.fdr_percent ?? 5}%) · สินค้าที่ขายน้อยกว่า {data?.min_tested_days ?? 5} วันจะไม่ทดสอบ
         {data && data.excluded_count > 0 && ` · ซ่อน ${data.excluded_count} รายการตามการตั้งค่า`}
-        {' '}<SettingsHint to="/stock-continuity-exclusions">ตั้งค่ารายการที่ไม่แสดง</SettingsHint>
+        {' '}<br />
+        <SettingsHint to="/stock-continuity-exclusions">
+            ตั้งค่ารายการที่ไม่แสดง
+        </SettingsHint>
       </Typography.Text>
       {report.error && <ErrorAlert error={report.error} />}
       {data && data.missing_days.length > 0 && (
@@ -314,12 +317,14 @@ export function BalanceTab({ year, month, branchKey, search, mode }: Props) {
   const problems = scoped.length - (causeCounts.OK ?? 0)
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <Typography.Text type="secondary">
         เดินยอดรายวันของวัตถุดิบที่ถูกใช้จากการขาย: ยกยอดต้นเดือน + รับเข้า − โอนออก − Waste − ใช้จากการขายและ stockonly
         (รับเข้าของวันนั้นนับก่อนการใช้) · ยอมให้ติดลบไม่เกินหนึ่งหน่วยสั่ง
         {data?.last_day && ` · ข้อมูลถึง ${formatDate(data.last_day)}`}
-        {' '}<SettingsHint to="/stock-display-units">ตั้งค่าหน่วยแสดงผล</SettingsHint>
+        {' '}
+        <br />
+        <SettingsHint to="/stock-display-units">ตั้งค่าหน่วยแสดงผล</SettingsHint>
       </Typography.Text>
       {report.error && <ErrorAlert error={report.error} />}
       {data && (

@@ -20,6 +20,8 @@ GET /api/v1/food-cost/branch-compare?year=&month=: every selling branch side by 
 GET /api/v1/food-cost/withdrawals: receipts/transfers by orderfrom and MongoDB CostType, compared with
     net sales for a month or a Branch date range (permission withdrawals.central_kitchen or
     withdrawals.branch for the requested scope; food_cost.view and data scopes are not required).
+    Branch reports also carry, per branch and for branch_total, opening_amount (value of the carry-forward
+    dated the 1st of the start month) and average_food_cost_percent (as branch-compare, over the date range).
 GET /api/v1/food-cost/withdrawals.pdf: summary for the same period by order source or CostType.
 Decimals are exact JSON strings.
 """
@@ -399,6 +401,12 @@ def _withdrawal_report(
             raise HTTPException(404, f"ไม่พบสาขา {shop}")
         rows = repo.monthly_withdrawals(start, end, scope)
         sales_rows = repo.monthly_net_sales_by_branch(start, end, [str(item["branch_key"]) for item in shops])
+        opening_rows, food_costs = [], None
+        if scope == "BRANCH" and not dimension:
+            month_start = period.start_date.replace(day=1)
+            opening_rows = repo.branch_carry_forward(month_start)
+            food_costs = _branch_food_costs(repo, shops, start, end, month_start.year, month_start.month,
+                                            thai_today())
 
     if dimension != "source":
         cost_types = _ingredients().find_cost_types(sorted({row["material_code"] for row in rows}))
@@ -435,14 +443,27 @@ def _withdrawal_report(
             return {**period_fields, "branches": branches,
                     **_withdrawal_summary(branch_rows, total_sales, dimension=dimension)}
         branch_total = _withdrawal_summary(branch_rows, total_sales, breakdown=False)
+        opening = defaultdict(Decimal)
+        for row in opening_rows:
+            opening[_branch_identity(row.get("branch"), shops)["branch_key"]] += _decimal(row.get("amount")) or 0
+        for item in branches:
+            cost = food_costs["branches"].get(item["branch_key"], {})
+            item.update(opening_amount=opening.get(item["branch_key"], Decimal(0)),
+                        average_food_cost_percent=cost.get("average_food_cost_percent"))
+        branch_total.update(opening_amount=sum((item["opening_amount"] for item in branches), Decimal(0)),
+                            average_food_cost_percent=food_costs["total"]["average_food_cost_percent"])
         selected = next((item for item in branches if item["branch_key"] == shop), None) if shop else None
         if shop and selected is None:
             raise HTTPException(404, f"ไม่พบสาขา {shop}")
         display_rows = grouped[shop]["rows"] if shop else branch_rows
         display_sales = sales_by_branch.get(shop, Decimal(0)) if shop else total_sales
+        display = selected or branch_total
         return {**period_fields, "shop": shop, "shops": shops,
                 "branches": branches, "branch_total": branch_total,
-                **_withdrawal_summary(display_rows, display_sales)}
+                "opening_date": period.start_date.replace(day=1),
+                **_withdrawal_summary(display_rows, display_sales),
+                "opening_amount": display["opening_amount"],
+                "average_food_cost_percent": display["average_food_cost_percent"]}
 
 
 @router.get("/withdrawals")
@@ -693,29 +714,20 @@ def branch(
     })
 
 
-@router.get("/branch-compare")
-def branch_compare(
-    request: Request,
-    response: Response,
-    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
-    month: Annotated[int | None, Query(ge=1, le=12)] = None,
-):
-    """Food cost of every selling branch side by side: overall and per group/department average food cost %,
-    cost of the quantity sold and sales of menus with a cost ("total" = all branches together)."""
-    _authorize(request, SCOPE_BRANCH)
-    today = thai_today()
-    with open_connection() as connection:
-        repo = FoodCostRepository(connection)
-        shops = repo.sales_shops()
-        year, month, _, snapshot = _resolve_month(repo, year, month)
-        products = repo.snapshot_products(snapshot["year"], snapshot["month"]) if snapshot else []
-        recipes = repo.recipe_costs("BRANCH", today)
-        start, end = _month_range(year, month)
-        sales_rows = repo.monthly_sales_by_branch(start, end)
-        set_menus = repo.list_sets(active_only=True)
-        component_rows = repo.set_component_rows(start, end)
-        excluded_codes = {item["product_code"] for item in repo.list_exclusions()}
-        not_set_codes = {item["product_code"] for item in repo.list_not_sets()}
+def _branch_food_costs(repo: FoodCostRepository, shops: list[dict], start: date, end: date, year: int | None,
+                       month: int | None, today: date, summarize_menus=None) -> dict:
+    """Food cost of menus sold in [start, end) per selling branch and for all branches together ("total"),
+    using today's recipe costs and the product snapshot of year/month (or the latest older one).
+    summarize_menus(with_recipe) defaults to average_food_cost."""
+    summarize_menus = summarize_menus or average_food_cost
+    year, month, _, snapshot = _resolve_month(repo, year, month)
+    products = repo.snapshot_products(snapshot["year"], snapshot["month"]) if snapshot else []
+    recipes = repo.recipe_costs("BRANCH", today)
+    sales_rows = repo.monthly_sales_by_branch(start, end)
+    set_menus = repo.list_sets(active_only=True)
+    component_rows = repo.set_component_rows(start, end)
+    excluded_codes = {item["product_code"] for item in repo.list_exclusions()}
+    not_set_codes = {item["product_code"] for item in repo.list_not_sets()}
 
     sales_by_shop: dict = defaultdict(dict)
     total_sales: dict = {}
@@ -733,13 +745,36 @@ def branch_compare(
     def summarize(sales: dict, rows: list[dict], shop: str | None) -> dict:
         menus = _branch_menus(products, recipes, sales, set_menus, link_components(rows), shop, excluded_codes,
                               not_set_codes)
-        return _summary(menus["with_recipe"])
+        return summarize_menus(menus["with_recipe"])
+
+    branches = {str(s["branch_key"]): summarize(sales_by_shop.get(s["branch_key"], {}),
+                                                components_by_shop.get(s["branch_key"], []), s["branch_key"])
+                for s in shops}
+    return {"year": year, "month": month, "snapshot": snapshot, "branches": branches,
+            "total": summarize(total_sales, component_rows, None)}
+
+
+@router.get("/branch-compare")
+def branch_compare(
+    request: Request,
+    response: Response,
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+    month: Annotated[int | None, Query(ge=1, le=12)] = None,
+):
+    """Food cost of every selling branch side by side: overall and per group/department average food cost %,
+    cost of the quantity sold and sales of menus with a cost ("total" = all branches together)."""
+    _authorize(request, SCOPE_BRANCH)
+    today = thai_today()
+    with open_connection() as connection:
+        repo = FoodCostRepository(connection)
+        shops = repo.sales_shops()
+        year, month, _, _ = _resolve_month(repo, year, month)
+        costs = _branch_food_costs(repo, shops, *_month_range(year, month), year, month, today, _summary)
 
     branches = [{"branch_key": s["branch_key"], "short_name": s["short_name"],
                  "branch_name": s["branch_thai"] or s["branch"] or s["short_name"],
-                 **summarize(sales_by_shop.get(s["branch_key"], {}), components_by_shop.get(s["branch_key"], []),
-                             s["branch_key"])}
+                 **costs["branches"][str(s["branch_key"])]}
                 for s in shops]
     response.headers["Cache-Control"] = "no-store"
-    return _json({"year": year, "month": month, "cost_date": today, "snapshot": snapshot,
-                  "total": summarize(total_sales, component_rows, None), "branches": branches})
+    return _json({"year": year, "month": month, "cost_date": today, "snapshot": costs["snapshot"],
+                  "total": costs["total"], "branches": branches})
