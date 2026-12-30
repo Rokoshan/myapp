@@ -47,5 +47,7 @@ tests/*
 !tests/test_waste_api.py
 !tests/test_stock_movement.py
 !tests/test_dropbox_excel_formats.py
+!tests/test_petty_cash_job.py
+!tests/test_pnl_import_job.py
 !tests/dropbox_financial_sample.xls
 !tests/test_recipe_pdf.py

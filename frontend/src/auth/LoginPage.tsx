@@ -38,7 +38,6 @@ export function LoginPage() {
         <div className="eyebrow">HAVE A ZEED</div>
         <h1>One portal.<br />Every ingredient.<br />Better decisions.</h1>
         <p>พื้นที่ทำงานสำหรับสูตรอาหารและต้นทุนวัตถุดิบ<br />เข้าถึงข้อมูลที่รับผิดชอบได้ในที่เดียว</p>
-        <div className="login-badges"><span>Recipes</span><span>Material Cost</span><span>Food Cost · Coming soon</span></div>
       </section>
       <section className="login-form-panel">
         <div className="eyebrow">WELCOME BACK</div>

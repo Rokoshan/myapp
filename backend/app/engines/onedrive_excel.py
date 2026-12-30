@@ -15,7 +15,7 @@ import requests
 from typing import Optional, List
 from contextlib import contextmanager
 from msal import ConfidentialClientApplication
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from openpyxl import load_workbook
@@ -28,7 +28,42 @@ for path in (Path(__file__).resolve().parents[1], Path(__file__).resolve().paren
 from repositories.transaction_repository import TransactionRepository
 
 EXCEL_EXTENSIONS = (".xls", ".xlsx")
+PETTY_CASH_ROOT = "Operation/Operation/Have a Zeed/Documents/PettyCash"
+PETTY_CASH_AREAS = (1, 2)
+# OneDrive folder names are English; strftime("%B") would follow the server locale.
+MONTH_FOLDERS = ("January", "February", "March", "April", "May", "June", "July",
+                 "August", "September", "October", "November", "December")
 logger = logging.getLogger(__name__)
+
+EQUIPMENT_CATEGORIES = ("อุปกรณ์สำนักงาน", "อุปกรณ์บาร์น้ำ", "อุปกรณ์ครัว")
+DELIVERY_KEYWORDS = ("foodpanda", "panda", "grab", "lineman", "line man", "wongnai", "วงใน")
+INTERNET_KEYWORDS = ("อินเทอร์เน็ต", "อินเตอร์เน็ต", "เน็ต", "internet")
+
+
+def expense_cost_group(item, category) -> str | None:
+    """P&L group of a Dropbox expense row: a keyword group from the item, else the sheet category.
+
+    Keywords are specific on purpose: 'เครดิต' alone also matches ธนาคารไทยเครดิต loan payments,
+    'Line' matches LINE Official ads and 'โทรศัพท์' matches phone purchases."""
+    item = "" if pd.isna(item) else str(item)
+    category = "" if pd.isna(category) else str(category).strip()
+    text = item.casefold()
+
+    if "บัตรเครดิต" in item or "alipay" in text or "wechat" in text:
+        return "บัตรเครดิต"
+    if "แมลง" in item:
+        return "ค่าบริการกำจัดแมลง"
+    if "ค่าโฆษณา" in item or "ช็อคโก้" in item or "choco" in text:
+        return "ค่าการตลาด"
+    if any(equipment in category for equipment in EQUIPMENT_CATEGORIES):
+        return "ค่าใช้จ่ายเบ็ดเตล็ด"
+    if any(keyword in text for keyword in DELIVERY_KEYWORDS):
+        return "Delivery"
+    if any(keyword in text for keyword in INTERNET_KEYWORDS) or (
+        category == "ค่าบริการ" and "โทรศัพท์" in item
+    ):
+        return "Internet"
+    return category or None
 
 
 def _xls_rows(sheet, datemode):
@@ -202,7 +237,7 @@ class DropBoxClient:
                     entry for entry in self.list_entries(folder.path_lower, recursive=True)
                     if isinstance(entry, dropbox.files.FileMetadata)
                     and entry.name.lower().endswith(EXCEL_EXTENSIONS) and 'สรุปใบหัก' in entry.name.lower()
-                    and str(self.year+543)[-2] in entry.name and self.month_text in entry.name
+                    and str(self.year+543)[-2:] in entry.name and self.month_text in entry.name
                 )
         else:
             # ไม่พบโฟลเดอร์: ใช้ไฟล์ Excel ในโฟลเดอร์แม่
@@ -240,25 +275,7 @@ class DropBoxClient:
             )
         return iter(parent_excel_files)
 
-    def gathering_expenses_datas(self):
-        def generate_cal_category(row: pd.Series):
-            item = row.Items
-            category = str(row.Category)
-            if any(keyword in item for keyword in ['เครดิต', 'Alipay']):
-                return 'บัตรเครดิต'
-            elif any(keyword in item for keyword in ['แมลง']):
-                return 'ค่าบริการกำจัดแมลง'
-            elif any(keyword in item for keyword in ['เน็ต', 'โทรศัพท์']):
-                return 'Internet'
-            elif any(keyword in item for keyword in ['ค่าโฆษณา', 'ช็อคโก้']):
-                return 'ค่าการตลาด'
-            elif any(keyword in item for keyword in ['Panda', 'Grab', 'วงใน', 'Wongnai', 'Line']):
-                return 'Delivery'
-            elif any(keyword in category for keyword in ['อุปกรณ์สำนักงาน', 'อุปกรณ์บาร์น้ำ', 'อุปกรณ์ครัว']):
-                return 'ค่าใช้จ่ายเบ็ดเตล็ด'
-            else:
-                return category
-        
+    def gathering_expenses_datas(self, export: bool = True):
         files = self.get_expense_folder_file()
         datas = {file.name: [] for file in files}
         central_rows = []
@@ -329,7 +346,12 @@ class DropBoxClient:
                         datas[file.name] = branches_rows[:-1] #ไม่เอาแถวสุดท้าย
                         
         #pandas dataframe
-        branch_result_df = pd.concat([pd.DataFrame(data= value[1:], columns=value[0][:-1] + ['branchkey']) for value in datas.values()], ignore_index=True)
+        # A month without a file or sheet yet (e.g. early in the month) gives no rows instead of an error.
+        branch_frames = [
+            pd.DataFrame(data=value[1:], columns=value[0][:-1] + ['branchkey']) for value in datas.values() if value
+        ]
+        branch_result_df = pd.concat(branch_frames, ignore_index=True) if branch_frames else pd.DataFrame(
+            columns=['Date', 'Items', 'Category', 'Expenses', 'Vat', 'branchkey'])
         central_result_df = pd.DataFrame(central_rows, columns= ['Date', 'Items', 'Category', 'Expenses', 'Vat'])
         
         for dataframe in (branch_result_df, central_result_df):
@@ -404,13 +426,14 @@ class DropBoxClient:
             result_df, "Category", category_exclusion_conditions
         )
         
-        cal_category = []
-        for row in result_df.itertuples():
-            cal_category.append(generate_cal_category(row))
-            
         result_df.drop_duplicates(subset=['Date', 'Items', 'Category', 'Expenses', 'Vat'], inplace=True)
+        result_df['cost_group'] = [
+            expense_cost_group(item, category)
+            for item, category in zip(result_df['Items'], result_df['Category'])
+        ]
         
-        result_df.to_excel(f'result_{self.year}_{self.month}.xlsx', index=False)
+        if export:
+            result_df.to_excel(f'result_{self.year}_{self.month}.xlsx', index=False)
         
         return result_df
     
@@ -564,6 +587,8 @@ class DropBoxClient:
             df['branchkey'] = df['no'].apply(lambda x: branch_code_generator(file_name, str(x[:3])))
 
             pd_dict.append((file_name, df))
+        if not pd_dict:
+            return pd.DataFrame(columns=['no', 'description', 'payment_type', 'date', 'amount', 'wht', 'branchkey'])
         result_df = pd.concat([df for _, df in pd_dict], ignore_index=True)
         
         return result_df
@@ -646,7 +671,8 @@ class OneDriveClient:
     def _download_excel_from_root_path(self, drive_path: str) -> Optional[bytes]:
         response = requests.get(
             f'https://graph.microsoft.com/v1.0/users/{os.getenv("ONEDRIVE_USER_ID")}/drive/root:/{drive_path}:/content',
-            headers={"Authorization": f"Bearer {self.get_token()['access_token']}"}
+            headers={"Authorization": f"Bearer {self.get_token()['access_token']}"},
+            timeout=120,
         )
 
         if response.status_code != 200:
@@ -663,6 +689,20 @@ class OneDriveClient:
             return None
 
         return response.content
+    
+    def _list_files_from_root_path(self, drive_path: str) -> list[str]:
+        response = requests.get(
+            f'https://graph.microsoft.com/v1.0/users/{os.getenv("ONEDRIVE_USER_ID")}/drive/root:/{drive_path}:/children',
+            headers={"Authorization": f"Bearer {self.get_token()['access_token']}"}
+        )
+        if response.status_code != 200:
+            print(f"Error listing files from OneDrive: {response.status_code}")
+            return []
+        return [
+            item["name"]
+            for item in response.json().get("value", [])
+            if item.get("file") is not None
+        ]
     
     def gathering_salary_datas(self) -> Optional[pd.DataFrame]:
         """Return salary, annual bonus, and SV deduction rows by branch."""
@@ -736,11 +776,274 @@ class OneDriveClient:
                 sheet_name = next(iter(sheets))
             return _cleaning_data(sheets[sheet_name])
     
+    def gathering_branch_expense_datas(self) -> Optional[pd.DataFrame]:
+        """Return branch expenses as rows of (branch, year, month, type, values).
+
+        Up to 2026 the workbook has one sheet per month named like 'Jan26'; each sheet has a header row of
+        branch codes and one row per expense type (column A). From 2027 sheets are named 'Jan'... and are
+        transposed: a header row of expense types and one row per branch. Other sheets (e.g. 'Sheet1') are skipped."""
+        month_numbers = {datetime(2000, month, 1).strftime("%b").casefold(): month for month in range(1, 13)}
+        columns = ["branch", "year", "month", "type", "values"]
+
+        def _sheet_rows(sheet_df: pd.DataFrame, month: int) -> list[dict]:
+            header_index = next((index for index, row in sheet_df.iterrows() if row.iloc[1:].notna().any()), None)
+            if header_index is None:
+                return []
+            branches = {
+                position: str(value).strip()
+                for position, value in enumerate(sheet_df.loc[header_index])
+                if position > 0 and pd.notna(value) and str(value).strip()
+            }
+            rows = []
+            for values in sheet_df.loc[header_index + 1:].itertuples(index=False, name=None):
+                if pd.isna(values[0]) or not str(values[0]).strip():
+                    continue
+                for position, branch in branches.items():
+                    rows.append({"branch": branch, "year": self.year, "month": month,
+                                 "type": str(values[0]).strip(), "values": values[position]})
+            return rows
+
+        def _cleaning_data(sheets: dict[str, pd.DataFrame]) -> pd.DataFrame:
+            rows = []
+            for sheet_name, sheet_df in sheets.items():
+                month = month_numbers.get(str(sheet_name).strip()[:3].casefold())
+                if month is None:
+                    logging.info("Skipping non-month sheet %r in branch expense workbook", sheet_name)
+                    continue
+                if self.year > 2026:
+                    # From 2027 branches are rows (column A) and expense types are columns, the reverse of before.
+                    sheet_df = sheet_df.T.reset_index(drop=True)
+                    sheet_df.columns = range(sheet_df.shape[1])
+                rows.extend(_sheet_rows(sheet_df, month))
+            result = pd.DataFrame(rows, columns=columns)
+            result["values"] = pd.to_numeric(
+                result["values"].map(lambda value: value.replace(",", "").strip() if isinstance(value, str) else value),
+                errors="coerce")
+            result["month"] = result["month"].astype("Int64")
+            return result.dropna(subset=["values"]).reset_index(drop=True)
+
+        file_path = f"Operation/Operation/Have a Zeed/Documents/Branch/ค่าใช้จ่ายประจำเดือนของสาขา_{self.year}.xlsx"
+        content = self._download_excel_from_root_path(file_path)
+        if content is None:
+            logging.error("Failed to download branch expense data from OneDrive.")
+            return None
+
+        return _cleaning_data(pd.read_excel(io.BytesIO(content), sheet_name=None, header=None))
+
+    @staticmethod
+    def _petty_cash_date(value, period: Optional[tuple[int, int]] = None) -> Optional[date]:
+        """Normalize a hand-entered petty cash date, or return None if it cannot be trusted.
+
+        Accepts Excel dates and 'd/m/y' text with Buddhist (2569), two-digit (69 or 26) years, including
+        Excel's reading of a typed two-digit Buddhist year as 19xx. With period=(year, month) the date must
+        fall between the first day of the previous month and the end of that month; a date outside it is
+        accepted with day and month swapped when that lands inside it."""
+        if isinstance(value, datetime):
+            day, month, year = value.day, value.month, value.year
+        elif isinstance(value, date):
+            day, month, year = value.day, value.month, value.year
+        elif isinstance(value, str) and (
+            match := re.fullmatch(r"\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{2}|\d{4})\s*", value)
+        ):
+            day, month, year = map(int, match.groups())
+        else:
+            return None
+
+        if year < 100:
+            year += 2500 if year >= 60 else 2000
+        elif 1960 <= year < 2000:
+            year += 600
+        if year >= 2400:
+            year -= 543
+
+        def build(day: int, month: int) -> Optional[date]:
+            try:
+                return date(year, month, day)
+            except ValueError:
+                return None
+
+        result = build(day, month)
+        if period is None:
+            return result
+        start = (pd.Timestamp(*period, 1) - pd.offsets.MonthBegin(1)).date()
+        end = (pd.Timestamp(*period, 1) + pd.offsets.MonthEnd(0)).date()
+        for candidate in (result, build(month, day)):
+            if candidate is not None and start <= candidate <= end:
+                return candidate
+        return None
+
+    @staticmethod
+    def petty_cash_branch(file_name: str) -> str:
+        return re.sub(r"^PettyCash_", "", Path(file_name).stem, flags=re.IGNORECASE)
+
+    @staticmethod
+    def _clean_petty_cash(content: bytes, file_name: str, period: Optional[tuple[int, int]] = None,
+                          issues: Optional[list] = None, include_source: bool = False) -> pd.DataFrame:
+        """Return one net amount per petty cash item and Thai expense category.
+
+        Each sheet repeats a form whose Thai header row starts with 'วันที่' and whose items end at the
+        'ยอดใช้จ่ายทั้งหมด' row (or the signature line when that row is missing). A blank date means the
+        same date as the previous item on that form; an untrustworthy date also uses it and is logged.
+        A discount on a row with several categories is split in proportion to their amounts, and a
+        discount without any category amount is kept as a negative 'ส่วนลด' row.
+
+        issues, when given, receives dicts (severity 'error' or 'notice', sheet, row, value, reason):
+        errors are rows that cannot be trusted; notices are dates whose day and month were swapped.
+        include_source adds the sheet and row number of every item."""
+        categories = ["อาหาร", "เครื่องดื่ม", "ขนมหวาน", "ค่ารถ", "อื่น"]
+        branch = OneDriveClient.petty_cash_branch(file_name)
+
+        def amount(value) -> Decimal:
+            if pd.isna(value) or (isinstance(value, str) and not value.strip()):
+                return Decimal("0")
+            return Decimal(str(value).replace(",", "").strip())
+
+        def report(severity: str, sheet_name, row_number: int, value, reason: str) -> None:
+            if issues is not None:
+                issues.append({"severity": severity, "sheet": str(sheet_name), "row": row_number,
+                               "value": "" if value is None else str(value), "reason": reason})
+
+        rows = []
+        for sheet_name, sheet in pd.read_excel(io.BytesIO(content), sheet_name=None, header=None).items():
+            columns = None
+            for row_number, values in enumerate(sheet.itertuples(index=False, name=None), start=1):
+                first = str(values[0]).strip() if pd.notna(values[0]) else ""
+                if first == "วันที่":
+                    labels = [str(value).strip() if pd.notna(value) else "" for value in values]
+                    missing = [label for label in ["รายละเอียด", *categories, "ส่วนลด", "รวม"] if label not in labels]
+                    if missing:
+                        raise ValueError(f"{file_name} sheet {sheet_name} row {row_number}: missing columns {missing}")
+                    columns = {
+                        label: labels.index(label)
+                        for label in ["วันที่", "รายละเอียด", *categories, "ส่วนลด", "รวม"]
+                    }
+                    current_date = None
+                    continue
+                if columns is None or first == "Date":
+                    continue
+                # Some forms omit the 'ยอดใช้จ่ายทั้งหมด' label; their subtotal row has no date, item or row total.
+                is_unlabelled_total = all(
+                    pd.isna(values[columns[label]]) for label in ("วันที่", "รายละเอียด", "รวม")
+                ) and any(not pd.isna(values[columns[category]]) for category in categories)
+                if first.startswith(("ยอดใช้จ่ายทั้งหมด", "ข้าพเจ้า")) or is_unlabelled_total:
+                    columns = None
+                    continue
+
+                raw_date = values[columns["วันที่"]]
+                date_reported = False
+                if pd.notna(raw_date) and not (isinstance(raw_date, str) and not raw_date.strip()):
+                    parsed = OneDriveClient._petty_cash_date(raw_date, period)
+                    if parsed is None:
+                        logger.warning(
+                            "%s sheet %s row %s: invalid date %r; using previous date %s",
+                            file_name, sheet_name, row_number, raw_date, current_date,
+                        )
+                        report("error", sheet_name, row_number, raw_date, "วันที่ไม่ถูกต้อง")
+                        date_reported = True
+                    else:
+                        if parsed != OneDriveClient._petty_cash_date(raw_date):
+                            report("notice", sheet_name, row_number, raw_date,
+                                   f"สลับวัน/เดือนเป็น {parsed:%d/%m/%Y}")
+                        current_date = pd.Timestamp(parsed)
+                try:
+                    amounts = {category: amount(values[columns[category]]) for category in categories}
+                    discount = amount(values[columns["ส่วนลด"]])
+                except InvalidOperation:
+                    logger.warning("%s sheet %s row %s: invalid amount; row skipped", file_name, sheet_name, row_number)
+                    bad = [values[columns[label]] for label in [*categories, "ส่วนลด"]
+                           if isinstance(values[columns[label]], str) and values[columns[label]].strip()]
+                    report("error", sheet_name, row_number, ", ".join(map(str, bad)), "ยอดเงินไม่ใช่ตัวเลข")
+                    continue
+                used = [category for category, value in amounts.items() if value]
+                if not used and not discount:
+                    continue
+                gross = sum((amounts[category] for category in used), Decimal("0"))
+                total_cell = values[columns["รวม"]]
+                try:
+                    row_total = None if pd.isna(total_cell) or str(total_cell).strip() == "" else amount(total_cell)
+                except InvalidOperation:
+                    row_total = None
+                if row_total is not None and abs(gross - discount - row_total) > Decimal("0.01"):
+                    report("error", sheet_name, row_number, total_cell,
+                           f"ช่องรวมไม่ตรงกับยอดหมวดหักส่วนลด ({gross - discount})")
+                if current_date is None and not date_reported:
+                    report("error", sheet_name, row_number, None, "ไม่มีวันที่")
+                if discount and not gross:
+                    used = ["ส่วนลด"]
+                    amounts = {"ส่วนลด": -discount}
+                elif discount:
+                    # Split the discount by each category's share; the last one absorbs rounding.
+                    remaining = discount
+                    for category in used[:-1]:
+                        share = (discount * amounts[category] / gross).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        amounts[category] -= share
+                        remaining -= share
+                    amounts[used[-1]] -= remaining
+
+                item = values[columns["รายละเอียด"]]
+                for category in used:
+                    row = {
+                        "branch": branch,
+                        "date": current_date,
+                        "items": str(item).strip() if pd.notna(item) else None,
+                        "type": category,
+                        "values": float(amounts[category].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                    }
+                    if include_source:
+                        row.update(sheet=str(sheet_name), row=row_number)
+                    rows.append(row)
+        columns_out = ["branch", "date", "items", "type", "values"] + (["sheet", "row"] if include_source else [])
+        return pd.DataFrame(rows, columns=columns_out)
+
+    def gathering_petty_cash_datas(self) -> Optional[pd.DataFrame]:
+        """Return petty cash rows as (branch, date, items, type, values)."""
+        frames = []
+        for month_number in range(1, 13):
+            for file in self.list_petty_cash_files(self.year, month_number):
+                content = self._download_excel_from_root_path(file["path"])
+                if content is None:
+                    continue
+                frames.append(self._clean_petty_cash(content, file["name"], (self.year, month_number)))
+        if not frames:
+            return pd.DataFrame(columns=["branch", "date", "items", "type", "values"])
+        return pd.concat(frames, ignore_index=True)
+
+    def list_petty_cash_files(self, year: int, month: int) -> list[dict]:
+        """Petty cash workbooks of one month folder: dicts with area, name, path.
+
+        Searches the PettyCash/{year}/{Month} layout used from 2027 and the older
+        PettyCash/Area{n}/{year}/{Month} layout (area None for the new one). The month folder may be
+        'January' or '01-January'. A missing folder means no files; any other Graph error raises so
+        callers never mistake it for an empty month."""
+        month_names = (MONTH_FOLDERS[month - 1], f"{month:02d}-{MONTH_FOLDERS[month - 1]}")
+        folders = [
+            (area, f"{PETTY_CASH_ROOT}/{'' if area is None else f'Area{area}/'}{year}/{month_name}")
+            for area in (None, *PETTY_CASH_AREAS)
+            for month_name in month_names
+        ]
+        files = []
+        for area, folder in folders:
+            response = requests.get(
+                f'https://graph.microsoft.com/v1.0/users/{os.getenv("ONEDRIVE_USER_ID")}/drive/root:/{folder}:/children',
+                headers={"Authorization": f"Bearer {self.get_token()['access_token']}"},
+                timeout=60,
+            )
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            files.extend(
+                {"area": area, "name": item["name"], "path": f"{folder}/{item['name']}"}
+                for item in response.json().get("value", [])
+                if item.get("file") is not None and item["name"].lower().endswith((".xlsx", ".xlsm"))
+            )
+        return files
+    
 if __name__ == "__main__":
     dbx_client = DropBoxClient(month=10)
-    onedrive_client = OneDriveClient()
-    salary_reports = onedrive_client.gathering_salary_datas()
-    salary_reports.to_excel("salary_reports2.xlsx", index=False)
+    onedrive_client = OneDriveClient(year=2026)
+    # onedrive_client.gathering_petty_cash_datas().to_excel("petty_cash.xlsx", index=False)
+    dbx_client.gathering_expenses_datas(export=True)
+    # salary_reports = onedrive_client.gathering_salary_datas()
     # rental_reports = dbx_client.gathering_rental_datas()
     # # rental_reports.to_excel("rental_reports.xlsx", index=False)
 

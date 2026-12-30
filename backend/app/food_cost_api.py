@@ -18,10 +18,14 @@ GET /api/v1/food-cost/branch?year=&month=&shop=: menus of the month's product sn
 GET /api/v1/food-cost/branch-compare?year=&month=: every selling branch side by side (full name, short name,
     sold cost, sales and average food cost % overall and per group/department) plus the all-branch total.
 GET /api/v1/food-cost/withdrawals: receipts/transfers by orderfrom and MongoDB CostType, compared with
-    net sales for a month or a Branch date range (permission withdrawals.central_kitchen or
+    net sales (sales_net = POS sales - discount, without service charge and VAT) for a month or a Branch
+    date range (permission withdrawals.central_kitchen or
     withdrawals.branch for the requested scope; food_cost.view and data scopes are not required).
     Branch reports also carry, per branch and for branch_total, opening_amount (value of the carry-forward
-    dated the 1st of the start month) and average_food_cost_percent (as branch-compare, over the date range).
+    dated the 1st of the start month), opening_percent (opening_amount / net sales of the range),
+    average_food_cost_percent (as branch-compare over the date range, but on menu prices without VAT),
+    combined_percent (opening_percent + withdrawal_percent) and food_cost_diff_percent
+    (combined_percent - average_food_cost_percent).
 GET /api/v1/food-cost/withdrawals.pdf: summary for the same period by order source or CostType.
 Decimals are exact JSON strings.
 """
@@ -200,6 +204,17 @@ def average_food_cost(items: list[dict]) -> dict:
         counted += 1
     return {"average_food_cost_percent": food_cost_percent(cost, price) if counted else None,
             "average_item_count": counted, "sold_cost": quantize(sold_cost), "sold_amount": sold_amount}
+
+
+VAT_MULTIPLIER = Decimal("1.07")
+
+
+def _average_food_cost_ex_vat(items: list[dict]) -> dict:
+    """average_food_cost on menu prices without VAT (POS prices include 7% VAT), matching the withdrawal
+    report's sales base of POS sales - discount without service charge and VAT."""
+    return average_food_cost([
+        {**item, "effective_price": price / VAT_MULTIPLIER if price else price}
+        for item in items for price in [item.get("effective_price") or item.get("price_eat_in")]])
 
 
 def _recipe_row(row: dict) -> dict:
@@ -406,7 +421,7 @@ def _withdrawal_report(
             month_start = period.start_date.replace(day=1)
             opening_rows = repo.branch_carry_forward(month_start)
             food_costs = _branch_food_costs(repo, shops, start, end, month_start.year, month_start.month,
-                                            thai_today())
+                                            thai_today(), _average_food_cost_ex_vat)
 
     if dimension != "source":
         cost_types = _ingredients().find_cost_types(sorted({row["material_code"] for row in rows}))
@@ -448,10 +463,19 @@ def _withdrawal_report(
             opening[_branch_identity(row.get("branch"), shops)["branch_key"]] += _decimal(row.get("amount")) or 0
         for item in branches:
             cost = food_costs["branches"].get(item["branch_key"], {})
-            item.update(opening_amount=opening.get(item["branch_key"], Decimal(0)),
+            amount = opening.get(item["branch_key"], Decimal(0))
+            item.update(opening_amount=amount, opening_percent=food_cost_percent(amount, item["sales_net"]),
                         average_food_cost_percent=cost.get("average_food_cost_percent"))
-        branch_total.update(opening_amount=sum((item["opening_amount"] for item in branches), Decimal(0)),
+        total_opening = sum((item["opening_amount"] for item in branches), Decimal(0))
+        branch_total.update(opening_amount=total_opening,
+                            opening_percent=food_cost_percent(total_opening, branch_total["sales_net"]),
                             average_food_cost_percent=food_costs["total"]["average_food_cost_percent"])
+        for item in [*branches, branch_total]:
+            parts = (item["opening_percent"], item["withdrawal_percent"])
+            combined = None if None in parts else sum(parts, Decimal(0))
+            food_cost = _decimal(item["average_food_cost_percent"])
+            item.update(combined_percent=combined,
+                        food_cost_diff_percent=None if combined is None or food_cost is None else combined - food_cost)
         selected = next((item for item in branches if item["branch_key"] == shop), None) if shop else None
         if shop and selected is None:
             raise HTTPException(404, f"ไม่พบสาขา {shop}")
@@ -462,8 +486,8 @@ def _withdrawal_report(
                 "branches": branches, "branch_total": branch_total,
                 "opening_date": period.start_date.replace(day=1),
                 **_withdrawal_summary(display_rows, display_sales),
-                "opening_amount": display["opening_amount"],
-                "average_food_cost_percent": display["average_food_cost_percent"]}
+                **{key: display[key] for key in ("opening_amount", "opening_percent", "combined_percent",
+                                                 "average_food_cost_percent", "food_cost_diff_percent")}}
 
 
 @router.get("/withdrawals")

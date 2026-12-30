@@ -173,7 +173,8 @@ class FoodCostApiTests(unittest.TestCase):
             {"branch_key": "7", "short_name": "T21", "branch": "Terminal 21", "branch_thai": None},
             {"branch_key": "8", "short_name": "SQ", "branch": "Siam Square", "branch_thai": None}]
         self.repo.monthly_withdrawals.return_value = []
-        self.repo.monthly_net_sales_by_branch.return_value = []
+        self.repo.monthly_net_sales_by_branch.return_value = [
+            {"branch_key": "7", "net_sales": Decimal(1000)}, {"branch_key": "8", "net_sales": Decimal(0)}]
         self.repo.branch_carry_forward.return_value = [
             {"branch": "Terminal 21", "amount": Decimal("150.5")}, {"branch": "SQ", "amount": Decimal("49.5")}]
         self.repo.snapshot_months.return_value = [{"year": 2026, "month": 11}]
@@ -195,13 +196,21 @@ class FoodCostApiTests(unittest.TestCase):
         self.repo.branch_carry_forward.assert_called_once_with(date(2026, 11, 1))
         self.repo.monthly_sales_by_branch.assert_called_once_with(date(2026, 11, 15), date(2026, 12, 11))
         self.assertEqual(body["opening_date"], "2026-11-01")
-        self.assertEqual([(b["branch_key"], b["opening_amount"], b["average_food_cost_percent"])
-                          for b in body["branches"]], [("8", "49.5", "50"), ("7", "150.5", "30")])
-        self.assertEqual((body["branch_total"]["opening_amount"], body["branch_total"]["average_food_cost_percent"]),
-                         ("200", "40"))
-        self.assertEqual((body["opening_amount"], body["average_food_cost_percent"]), ("200", "40"))
+        # Food Cost here uses menu prices without 7% VAT, so it is 1.07x the Food Cost page's value.
+        self.assertEqual([(b["branch_key"], b["opening_amount"], b["opening_percent"], b["average_food_cost_percent"])
+                          for b in body["branches"]], [("8", "49.5", None, "53.5"), ("7", "150.5", "15.05", "32.1")])
+        self.assertEqual((body["branch_total"]["opening_amount"], body["branch_total"]["opening_percent"],
+                          body["branch_total"]["average_food_cost_percent"]), ("200", "20", "42.8"))
+        self.assertEqual((body["opening_amount"], body["opening_percent"], body["average_food_cost_percent"]),
+                         ("200", "20", "42.8"))
         body = self.client.get(url + "&shop=7").json()
-        self.assertEqual((body["opening_amount"], body["average_food_cost_percent"]), ("150.5", "30"))
+        self.assertEqual((body["opening_amount"], body["opening_percent"], body["average_food_cost_percent"]),
+                         ("150.5", "15.05", "32.1"))
+        self.assertEqual((body["combined_percent"], body["food_cost_diff_percent"]), ("15.05", "-17.05"))
+        branch_8 = body["branches"][0]
+        self.assertEqual((branch_8["combined_percent"], branch_8["food_cost_diff_percent"]), (None, None))
+        self.assertEqual((body["branch_total"]["combined_percent"], body["branch_total"]["food_cost_diff_percent"]),
+                         ("20", "-22.8"))
 
     def test_withdrawal_report_rejects_invalid_date_ranges(self):
         self.login("both")

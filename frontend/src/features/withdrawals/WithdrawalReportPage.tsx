@@ -5,7 +5,7 @@ import thaiPickerLocale from 'antd/es/date-picker/locale/th_TH'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
 import buddhistEra from 'dayjs/plugin/buddhistEra'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import { useWithdrawalScopes } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
@@ -65,7 +65,10 @@ interface WithdrawalSummary {
   line_count: number
   item_count: number
   opening_amount?: string
+  opening_percent?: string | null
+  combined_percent?: string | null
   average_food_cost_percent?: string | null
+  food_cost_diff_percent?: string | null
 }
 interface BranchSummary extends WithdrawalSummary {
   branch_key: string
@@ -332,17 +335,70 @@ function PdfDownload({ data }: { data: WithdrawalResponse }) {
   )
 }
 
-function ReportTotals({ data, foodCostTitle = 'Food Cost' }: { data: WithdrawalSummary; foodCostTitle?: string }) {
+const tileColors = {
+  opening: '#8e56a9', withdrawal: '#2875b3', sales: '#388458', items: '#677484',
+  combined: '#d65a32', foodCost: '#007f82', diff: '#ba477d',
+}
+
+function StatTile({ title, value, suffix, color, emphasis }: {
+  title: string; value: string | number; suffix?: string; color: string; emphasis?: boolean
+}) {
+  const { token } = theme.useToken()
   return (
-    <Space wrap size={28}>
-      {data.opening_amount != null && <Statistic title="ยอดยกมา" value={money(data.opening_amount)} suffix="บาท" />}
-      <Statistic title="มูลค่าเบิก" value={money(data.withdrawal_amount)} suffix="บาท" />
-      <Statistic title="ยอดขายสุทธิ" value={money(data.sales_net)} suffix="บาท" />
-      <Statistic title="เบิกเทียบยอดขาย" value={percent(data.withdrawal_percent)} />
-      {data.average_food_cost_percent !== undefined &&
-        <Statistic title={foodCostTitle} value={percent(data.average_food_cost_percent)} />}
-      <Statistic title="รายการ" value={data.item_count} />
-    </Space>
+    <div style={{
+      padding: '10px 14px', borderRadius: token.borderRadiusLG, borderLeft: `4px solid ${color}`,
+      background: `${color}${emphasis ? '24' : '12'}`,
+      boxShadow: emphasis ? `inset 0 0 0 1px ${color}55` : undefined,
+    }}>
+      <Statistic title={title} value={value} suffix={suffix} styles={{
+        title: { color: token.colorTextSecondary, fontSize: 13, marginBottom: 2 },
+        content: { color, fontSize: 22, fontWeight: emphasis ? 700 : 600 },
+        suffix: { fontSize: 13, color: token.colorTextSecondary },
+      }} />
+    </div>
+  )
+}
+
+function TileRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Flex vertical gap={8}>
+      <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 600, letterSpacing: 0.4 }}>
+        {label}
+      </Typography.Text>
+      <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))' }}>
+        {children}
+      </div>
+    </Flex>
+  )
+}
+
+const signedPercent = (value: string | null | undefined) =>
+  value != null && Number(value) > 0 ? `+${percent(value)}` : percent(value ?? null)
+
+function ReportTotals({ data, foodCostTitle = 'Food Cost' }: { data: WithdrawalSummary; foodCostTitle?: string }) {
+  const { token } = theme.useToken()
+  return (
+    <Flex vertical gap={16} style={{ padding: 16, borderRadius: token.borderRadiusLG,
+      background: token.colorFillQuaternary, border: `1px solid ${token.colorBorderSecondary}` }}>
+      <TileRow label="ยอดเงิน">
+        {data.opening_amount != null &&
+          <StatTile title="ยอดยกมา" value={money(data.opening_amount)} suffix="บาท" color={tileColors.opening} />}
+        <StatTile title="มูลค่าเบิก" value={money(data.withdrawal_amount)} suffix="บาท" color={tileColors.withdrawal} />
+        <StatTile title="ยอดขายสุทธิ" value={money(data.sales_net)} suffix="บาท" color={tileColors.sales} />
+        <StatTile title="รายการ" value={data.item_count} color={tileColors.items} />
+      </TileRow>
+      <TileRow label="เทียบยอดขาย (%)">
+        {data.opening_amount != null &&
+          <StatTile title="ยอดยกมาเทียบยอดขาย" value={percent(data.opening_percent ?? null)} color={tileColors.opening} />}
+        <StatTile title="เบิกเทียบยอดขาย" value={percent(data.withdrawal_percent)} color={tileColors.withdrawal} />
+        {data.combined_percent !== undefined &&
+          <StatTile title="ยอดรวม" value={percent(data.combined_percent)} color={tileColors.combined} emphasis />}
+        {data.average_food_cost_percent !== undefined &&
+          <StatTile title={foodCostTitle} value={percent(data.average_food_cost_percent)} color={tileColors.foodCost} />}
+        {data.food_cost_diff_percent !== undefined &&
+          <StatTile title="Safety Stock" value={signedPercent(data.food_cost_diff_percent)} color={tileColors.diff} emphasis />}
+      </TileRow>
+    </Flex>
   )
 }
 
@@ -375,13 +431,19 @@ function BranchReport({ period }: { period: WithdrawalPeriod }) {
     { title: 'ยอดยกมา', dataIndex: 'opening_amount', align: 'right', render: money },
     { title: 'มูลค่าเบิก', dataIndex: 'withdrawal_amount', align: 'right', render: money },
     { title: 'ยอดขายสุทธิ', dataIndex: 'sales_net', align: 'right', render: money },
+    { title: '% ยอดยกมาต่อยอดขาย', dataIndex: 'opening_percent', align: 'right',
+      render: (value: string | null | undefined) => percent(value ?? null) },
     { title: '% เบิกต่อยอดขาย', dataIndex: 'withdrawal_percent', align: 'right', render: percent },
+    { title: 'ยอดรวม', dataIndex: 'combined_percent', align: 'right',
+      render: (value: string | null | undefined) => percent(value ?? null) },
     { title: 'Food Cost', dataIndex: 'average_food_cost_percent', align: 'right',
+      render: (value: string | null | undefined) => percent(value ?? null) },
+    { title: 'Safety Stock', dataIndex: 'food_cost_diff_percent', align: 'right',
       render: (value: string | null | undefined) => percent(value ?? null) },
     { title: 'รายการ', dataIndex: 'item_count', align: 'right' },
   ]
-  const openingNote = data?.opening_date
-    ? `ยอดยกมา = มูลค่าใบยกยอดสินค้า ณ ${dayjs(data.opening_date).format('DD/MM/BBBB')} · ` : ''
+  // const openingNote = data?.opening_date
+  //   ? `ยอดยกมา = มูลค่าใบยกยอดสินค้า ณ ${dayjs(data.opening_date).format('DD/MM/BBBB')} · ` : ''
 
   return (
     <Card title="Branch" loading={query.isLoading && !data}>
@@ -400,14 +462,15 @@ function BranchReport({ period }: { period: WithdrawalPeriod }) {
         </Space>
         <ReportTotals data={shop ? data : data.branch_total ?? data}
           foodCostTitle={shop ? 'Food Cost' : 'ต้นทุนเฉลี่ยรวม'} />
-        <Typography.Text type="secondary">
-          {openingNote}Food Cost = Σ(ต้นทุนสูตรปัจจุบัน × จำนวนขายในช่วง) / Σ(ราคาทานที่ร้าน × จำนวนขาย) เหมือนหน้า Food Cost
-        </Typography.Text>
+        {/* <Typography.Text type="secondary">
+          {openingNote}Food Cost = Σ(ต้นทุนสูตรปัจจุบัน × จำนวนขายในช่วง) / Σ(ราคาทานที่ร้านไม่รวม VAT × จำนวนขาย) เพื่อใช้ฐานเดียวกับยอดขายสุทธิ
+          {' · '}ยอดรวม = ยอดยกมาเทียบยอดขาย + เบิกเทียบยอดขาย · Diff = ยอดรวม − Food Cost
+        </Typography.Text> */}
         <PdfDownload data={data} />
         <WithdrawalCharts data={data} />
         <Breakdown groups={data.groups} scope="BRANCH" shop={shop} />
         {!shop && <Table<BranchSummary> rowKey="branch_key" dataSource={branches} columns={columns}
-          pagination={false} scroll={{ x: 960 }} size="small"
+          pagination={false} scroll={{ x: 1180 }} size="small"
           summary={() => {
             const total = data.branch_total
             return total ? (
@@ -416,11 +479,14 @@ function BranchReport({ period }: { period: WithdrawalPeriod }) {
                 <Table.Summary.Cell index={1} align="right"><b>{money(total.opening_amount)}</b></Table.Summary.Cell>
                 <Table.Summary.Cell index={2} align="right"><b>{money(total.withdrawal_amount)}</b></Table.Summary.Cell>
                 <Table.Summary.Cell index={3} align="right"><b>{money(total.sales_net)}</b></Table.Summary.Cell>
-                <Table.Summary.Cell index={4} align="right"><b>{percent(total.withdrawal_percent)}</b></Table.Summary.Cell>
-                <Table.Summary.Cell index={5} align="right">
+                <Table.Summary.Cell index={4} align="right"><b>{percent(total.opening_percent ?? null)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={5} align="right"><b>{percent(total.withdrawal_percent)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={6} align="right"><b>{percent(total.combined_percent ?? null)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={7} align="right">
                   <b title="ต้นทุนเฉลี่ยรวม">{percent(total.average_food_cost_percent ?? null)}</b>
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={6} align="right"><b>{total.item_count}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={8} align="right"><b>{percent(total.food_cost_diff_percent ?? null)}</b></Table.Summary.Cell>
+                <Table.Summary.Cell index={9} align="right"><b>{total.item_count}</b></Table.Summary.Cell>
               </Table.Summary.Row>
             ) : null
           }} />}
@@ -462,9 +528,10 @@ export function WithdrawalReportPage() {
               {scopes.length > 1 && <ScopeToggle scopes={scopes} value={scope}
                 onChange={(value) => setScope(value)} />}
             </Space>
-            <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+            {/* <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
               มูลค่าเบิก = จำนวน × ราคาต่อหน่วยในเอกสาร · CostType ใช้ค่าปัจจุบันจาก MongoDB
-            </Typography.Paragraph>
+              {' · '}ยอดขายสุทธิ = ยอดขาย − ส่วนลด (ไม่รวม Service Charge และ VAT) ใช้เป็นฐานของทุก % เทียบยอดขาย
+            </Typography.Paragraph> */}
           </Card>
           {scope === 'CENTRAL_KITCHEN' ? <CentralKitchenReport month={month} /> : <BranchReport period={{
             start_date: range[0].format('YYYY-MM-DD'), end_date: range[1].format('YYYY-MM-DD'),

@@ -126,12 +126,15 @@ class FoodCostRepository(SetMenuRepository):
             "ORDER BY CAST(branchkey AS UNSIGNED), branchkey")
 
     def monthly_net_sales_by_branch(self, start: date, end: date, branch_keys: list[str]) -> list[dict]:
-        """Net sales for selling branches in [start, end)."""
+        """Sales of selling branches in [start, end) excluding service charge and VAT: per bill
+        (total_sales - discount), whose menu prices include VAT, times the bill's sales_no_vat / net_sales."""
         if not branch_keys:
             return []
         marks = ", ".join(["%s"] * len(branch_keys))
         return self._all(
-            "SELECT branch_key, SUM(COALESCE(net_sales, 0)) AS net_sales FROM sales_bill "
+            "SELECT branch_key, ROUND(SUM(CASE WHEN COALESCE(net_sales, 0) <> 0 AND sales_no_vat IS NOT NULL "
+            "THEN (COALESCE(total_sales, 0) - COALESCE(discount, 0)) * sales_no_vat / net_sales "
+            "ELSE COALESCE(total_sales, 0) - COALESCE(discount, 0) END), 2) AS net_sales FROM sales_bill "
             f"WHERE bill_date >= %s AND bill_date < %s AND branch_key IN ({marks}) GROUP BY branch_key",
             (start, end, *branch_keys))
 
