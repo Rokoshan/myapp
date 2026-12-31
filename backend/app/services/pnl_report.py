@@ -5,10 +5,16 @@ Sources (see db/mysql/migrate_pnl_sources.sql and app/jobs/pnl_import_job.py):
   service charge = rev_service; salary deductions (salary_type 'other') = rev_other.
 - COGS: carry-forward (ใบยกยอดสินค้า) on the 1st of the month (opening) and of the next month (closing) plus
   branch receipts of the month; supplies materials (WHGU/WHMS/WHPK/WHUT) go to exp_supplies instead.
-- expenses: pnl_lines mapped by classify(). Rent, utilities and gas come from the rental file only; petty cash
-  comes from branch_expense (เงินสดย่อย(เบ็ดเตล็ด)); tax, provident fund, capex, deposits and loan principal
-  are not P&L items. Bonus is booked in February of its year. Intercompany central expenses
+- expenses: pnl_lines mapped by classify(). Rent, utilities and gas come from the rental file only; tax,
+  provident fund, capex, deposits and loan principal are not P&L items. Bonus is booked in February of its
+  year. Intercompany central expenses
   (ค่าใช้จ่ายส่วนกลาง) are left out because the CK allocation below already covers them.
+  ค่าใช้จ่ายครัวกลาง of the central kitchen goes to hq_transport (renovation items, "ปรับปรุง", to hq_kitchen);
+  booked at a branch it is left out (already costed through stock issues).
+- petty cash: petty_cash_lines food/drink/dessert go to COGS (cogs_petty_*), อื่น and discounts to exp_other;
+  at the central kitchen food/drink/dessert go to hq_transport (allocated like ค่าใช้จ่ายครัวกลาง);
+  its ค่ารถ is left out because transport comes from expenses (ค่ารถ(อาหาร), ค่ารถ(ค่าแรง)). A branch-month
+  with petty_cash data leaves out branch_expense เงินสดย่อย(เบ็ดเตล็ด); without it that amount is still used.
 - HQ: every line of the central kitchen (branchkey 1) goes to an hq_* account and is allocated to branches by
   their POS revenue share of the month.
 - COGS deductions (build_report deductions): stock_only items valued at recipe cost are moved out of COGS
@@ -30,7 +36,7 @@ HQ_BRANCH = "1"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 BONUS_MONTH = 2
 CATEGORIES = ("food", "drink", "dessert")
-COGS_KINDS = ("open", "pur", "close", "tae", "waste")
+COGS_KINDS = ("open", "pur", "petty", "close", "tae", "waste")
 DEDUCTION_ACCOUNTS = {"tae": "exp_training", "waste": "exp_waste"}
 # Display order of branches (shopinfo branchkey); branches not listed follow in branchkey order.
 BRANCH_ORDER = ("7", "6", "3", "5", "10", "11", "12", "13", "14")
@@ -55,7 +61,7 @@ EXPENSE_GROUPS = {
     "ค่าธรรมเนียม": "exp_other_fees", "อุปกรณ์ห้องอาหาร": "exp_equipment",
     "ค่ารถ(อาหาร)": "exp_transport_food", "ค่ารถ(ค่าแรง)": "exp_transport_staff", "ค่าขนส่ง": "exp_transport_food",
     "ค่าใช้จ่ายเบ็ดเตล็ด": "exp_other", "ค่าบริการ": "exp_other", "ไม่ระบุหมวด": "exp_other",
-    "ค่าใช้จ่ายครัวกลาง": "hq_kitchen", "ค่าใช้จ่ายบริหาร": "exp_admin_misc", "ดอกเบี้ยเงินกู้": "interest",
+    "ค่าใช้จ่ายครัวกลาง": "hq_transport", "ค่าใช้จ่ายบริหาร": "exp_admin_misc", "ดอกเบี้ยเงินกู้": "interest",
     "วัตถุดิบเครื่องดื่ม": "cogs_pur_drink",
 }
 RENTAL_GROUPS = {
@@ -68,6 +74,15 @@ RENTAL_GROUPS = {
 BRANCH_EXPENSE_GROUPS = {
     "ค่าอาหารพนักงาน": "exp_staff_food", "Entertain": "exp_training", "เงินสดย่อย(เบ็ดเตล็ด)": "exp_admin_misc",
 }
+# petty_cash_lines expense_type (OneDriveExcelClient._clean_petty_cash); ส่วนลด = discount without a category.
+PETTY_CASH_GROUPS = {
+    "อาหาร": "cogs_petty_food", "เครื่องดื่ม": "cogs_petty_drink", "ขนมหวาน": "cogs_petty_dessert",
+    "อื่น": "exp_other", "ส่วนลด": "exp_other",
+}
+PETTY_CASH_GROUP = "เงินสดย่อย(เบ็ดเตล็ด)"
+PETTY_CASH_REPLACED = "ใช้เงินสดย่อยจากไฟล์ petty_cash แทน"
+EXCLUDED_PETTY_CASH_GROUPS = {"ค่ารถ": "ใช้ค่ารถจาก expenses (ค่ารถ(อาหาร), ค่ารถ(ค่าแรง))"}
+NO_PETTY_CASH = "ยังไม่มีเงินสดย่อยจากไฟล์ petty_cash ใช้เงินสดย่อย(เบ็ดเตล็ด) จาก branch_expense แทน"
 SALARY_TYPES = {"salary": "exp_salary", "service": "exp_salary", "bonus": "exp_salary", "other": "rev_other"}
 
 EXCLUDED_EXPENSE_GROUPS = {
@@ -78,6 +93,10 @@ EXCLUDED_EXPENSE_GROUPS = {
     "แก๊ส": "ใช้ค่าแก๊ส จากไฟล์ค่าเช่า",
 }
 EXCLUDED_RENTAL_GROUPS = {"เงินมัดจำ": "เงินมัดจำ เป็นรายการงบดุล"}
+CK_EXPENSE_GROUP = "ค่าใช้จ่ายครัวกลาง"
+CK_EXPENSE_AT_BRANCH = "ค่าใช้จ่ายครัวกลางที่บันทึกในสาขา คิดแล้วในการเบิกสินค้า"
+# (cost_group, keyword in item, account): checked before the group mapping.
+EXPENSE_ITEM_ACCOUNTS = ((CK_EXPENSE_GROUP, "ปรับปรุง", "hq_kitchen"),)
 # (cost_group, keyword in item, reason): checked before the group mapping.
 EXCLUDED_EXPENSE_ITEMS = (
     ("ดอกเบี้ยเงินกู้", "ชำระเงินกู้", "เงินต้นเงินกู้ เป็นรายการงบดุล"),
@@ -94,24 +113,32 @@ HQ_ACCOUNTS = {
     "exp_salary": "hq_salary", "exp_staff_food": "hq_salary",
     "exp_transport_food": "hq_transport", "exp_transport_staff": "hq_transport", "exp_delivery": "hq_transport",
     "exp_rent": "hq_rent", "exp_dishwasher": "hq_rent", "exp_utility": "hq_utility", "exp_gas": "hq_utility",
-    "exp_repair": "hq_kitchen", "hq_kitchen": "hq_kitchen", "interest": "interest", "rev_other": "rev_other",
+    "exp_repair": "hq_kitchen", "hq_kitchen": "hq_kitchen", "hq_transport": "hq_transport", "interest": "interest",
+    "rev_other": "rev_other",
+    # Central kitchen petty cash for food/drink/dessert: the CK has no COGS, so it is allocated with the other
+    # central kitchen expenses (ค่าใช้จ่ายครัวกลาง) under hq_transport.
+    "cogs_petty_food": "hq_transport", "cogs_petty_drink": "hq_transport", "cogs_petty_dessert": "hq_transport",
 }
 EQUIPMENT_GROUPS = {EQUIPMENT_GROUP: "exp_equipment"}
 SOURCE_GROUPS = {"expenses": EXPENSE_GROUPS, "rental": RENTAL_GROUPS, "branch_expense": BRANCH_EXPENSE_GROUPS,
-                 "equipment": EQUIPMENT_GROUPS}
+                 "equipment": EQUIPMENT_GROUPS, "petty_cash": PETTY_CASH_GROUPS}
 FALLBACK = {"expenses": "exp_other", "rental": "exp_other", "branch_expense": "exp_admin_misc",
-            "equipment": "exp_equipment"}
+            "equipment": "exp_equipment", "petty_cash": "exp_other"}
 
 
 def classify(source: str, branchkey: str, line_type: str, cost_group: str | None, item: str | None,
-             stock_only: bool = False):
+             stock_only: bool = False, petty_cash: bool = False):
     """(account, None, mapped) for a P&L line or (None, reason, True) for a line left out of the P&L.
     mapped is False when an unknown cost_group fell back to a catch-all account.
-    stock_only: the line's month has stock_only data, which replaces the branch_expense Entertain amount."""
+    stock_only: the line's month has stock_only data, which replaces the branch_expense Entertain amount.
+    petty_cash: the line's branch and month have petty_cash data, which replaces the branch_expense
+    เงินสดย่อย(เบ็ดเตล็ด) amount."""
     group = (cost_group or "").strip()
     text = item or ""
-    if source == "petty_cash":
-        return None, "ใช้เงินสดย่อยจาก branch_expense", True
+    if source == "petty_cash" and group in EXCLUDED_PETTY_CASH_GROUPS:
+        return None, EXCLUDED_PETTY_CASH_GROUPS[group], True
+    if source == "branch_expense" and group == PETTY_CASH_GROUP and petty_cash:
+        return None, PETTY_CASH_REPLACED, True
     if source == "branch_expense" and group == ENTERTAIN_GROUP and stock_only:
         return None, ENTERTAIN_REPLACED, True
     if source == "salary":
@@ -124,15 +151,20 @@ def classify(source: str, branchkey: str, line_type: str, cost_group: str | None
         return None, EXCLUDED_RENTAL_GROUPS[group], True
     else:
         if source == "expenses":
+            if group == CK_EXPENSE_GROUP and branchkey != HQ_BRANCH:
+                return None, CK_EXPENSE_AT_BRANCH, True
             for excluded_group, keyword, reason in EXCLUDED_EXPENSE_ITEMS:
                 if group == excluded_group and keyword in text:
                     return None, reason, True
         groups = SOURCE_GROUPS.get(source, {})
         mapped = group in groups
         account = groups.get(group) or FALLBACK.get(source, "exp_other")
+        if source == "expenses":
+            account = next((item_account for item_group, keyword, item_account in EXPENSE_ITEM_ACCOUNTS
+                            if group == item_group and keyword in text), account)
     if branchkey == HQ_BRANCH:
         account = HQ_ACCOUNTS.get(account, "hq_admin")
-    elif account == "hq_kitchen":
+    elif account in ("hq_kitchen", "hq_transport"):
         account = "exp_other"
     return account, None, mapped
 
@@ -214,6 +246,7 @@ def build_report(year: int, branches: list[dict], lines: list[dict], sales: list
     issues = defaultdict(list)
     unknown_branches = set()
     active = defaultdict(set)
+    no_petty_cash = defaultdict(set)
 
     for row in sales:
         if row["branchkey"] not in by_key:
@@ -248,13 +281,18 @@ def build_report(year: int, branches: list[dict], lines: list[dict], sales: list
         month[DEDUCTION_ACCOUNTS[row["kind"]]] += amount
         active[row["month"]].add("stock_only" if row.get("source") == "stock_only" else "waste")
 
+    petty_cash_months = {(line["branchkey"], _line_month(line)) for line in lines if line["source"] == "petty_cash"}
     for line in lines:
         month = _line_month(line)
         if month is None:
             continue
         account, reason, mapped = classify(line["source"], line["branchkey"], line["line_type"],
-                                           line["cost_group"], line["item"], month in stock_only_months)
+                                           line["cost_group"], line["item"], month in stock_only_months,
+                                           (line["branchkey"], month) in petty_cash_months)
         amount = Decimal(line["amount"] or 0)
+        if (line["source"] == "branch_expense" and account is not None
+                and (line["cost_group"] or "").strip() == PETTY_CASH_GROUP and amount):
+            no_petty_cash[month].add(line["branchkey"])
         if account is None:
             excluded[(line["source"], line["cost_group"], reason)] += amount
             continue
@@ -301,6 +339,11 @@ def build_report(year: int, branches: list[dict], lines: list[dict], sales: list
                 issues["ไม่มีมูลค่าสินค้ายกยอดต้นงวด ต้นทุนขายยังไม่ครบ"].append(name)
             if month_no + 1 not in stock_dates:
                 issues["ไม่มีมูลค่าสินค้ายกยอดปลายงวด ต้นทุนขายยังไม่ครบ"].append(name)
+    for month_no, keys in sorted(no_petty_cash.items()):
+        names = [DISPLAY_NAMES.get(str(k), by_key[k]["name_en"]) for k in sorted(keys, key=branch_sort_key)
+                 if k in by_key]
+        if names:
+            issues[NO_PETTY_CASH].append(f"{MONTHS[month_no - 1]} ({', '.join(names)})")
     if unknown_branches:
         issues["branchkey ไม่อยู่ในรายชื่อสาขาที่ขาย ข้อมูลไม่ถูกนำมาคิด"] = sorted(unknown_branches)
     for (_, group, _, note), amount in sorted(pending.items()):
@@ -358,8 +401,12 @@ def mapping_rules() -> dict:
         "replaced_by_stock_only": {"branch_expense": {ENTERTAIN_GROUP: ENTERTAIN_REPLACED}},
         "salary": SALARY_TYPES, "hq": HQ_ACCOUNTS, "hq_default": "hq_admin", "bonus_month": BONUS_MONTH,
         "excluded_groups": {"expenses": EXCLUDED_EXPENSE_GROUPS, "rental": EXCLUDED_RENTAL_GROUPS,
-                            "petty_cash": "ใช้เงินสดย่อยจาก branch_expense"},
+                            "petty_cash": EXCLUDED_PETTY_CASH_GROUPS},
+        "petty_cash": PETTY_CASH_GROUPS,
+        "replaced_by_petty_cash": {"branch_expense": {PETTY_CASH_GROUP: PETTY_CASH_REPLACED}},
         "excluded_items": [{"cost_group": g, "keyword": k, "reason": r} for g, k, r in EXCLUDED_EXPENSE_ITEMS],
+        "excluded_at_branch": {"expenses": {CK_EXPENSE_GROUP: CK_EXPENSE_AT_BRANCH}},
+        "item_accounts": [{"cost_group": g, "keyword": k, "account": a} for g, k, a in EXPENSE_ITEM_ACCOUNTS],
         "pending_items": [{"cost_group": g, "keyword": k, "note": n} for g, k, n in PENDING_EXPENSE_ITEMS],
         "fallback": FALLBACK,
     }

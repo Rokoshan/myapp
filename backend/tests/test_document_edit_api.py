@@ -94,6 +94,35 @@ class SaveAndUndoTest(unittest.TestCase):
         self.repo.replace_lines.assert_not_called()
         self.repo.save_override.assert_not_called()
 
+    def test_unit_change_must_be_an_ingredient_unit(self):
+        ingredient = {"A": {"baseUnit": "g", "units": [{"code": "kg", "name": "kg", "factorToBase": 1000},
+                                                       {"code": "pack", "name": "pack", "factorToBase": 250}]}}
+        self.repo.override.return_value = None
+        with patch("app.document_edit_api._ingredients", return_value=ingredient) as ingredients:
+            edits.save_document(self.user, "D1", edit(edits.LineIn(line_no=1, material_unit="kg", qty="4",
+                                                                   material_cost="10")))
+            ingredients.assert_not_called()
+            edits.save_document(self.user, "D1", edit(edits.LineIn(line_no=1, material_unit="pack", qty="4",
+                                                                   material_cost="2.5")))
+            self.assertEqual(self.repo.replace_lines.call_args.args[1][0]["material_unit"], "pack")
+            self.repo.reset_mock()
+            with self.assertRaises(HTTPException) as caught:
+                edits.save_document(self.user, "D1", edit(edits.LineIn(line_no=1, material_unit="box", qty="1",
+                                                                       material_cost="1")))
+        self.assertEqual(caught.exception.status_code, 422)
+        self.repo.replace_lines.assert_not_called()
+
+    def test_units_lists_factors_and_price_list_unit_prices(self):
+        ingredient = {"A": {"baseUnit": "g", "units": [{"code": "pack", "name": "pack", "factorToBase": 250}]}}
+        history = {"A": [{"effectiveAt": "2026-10-01", "baseQuantity": 1000, "price": {"amount": 200}}]}
+        with patch("app.document_edit_api._ingredients", return_value=ingredient), \
+                patch("app.document_edit_api._price_history", return_value=history), \
+                patch("app.document_edit_api._thai_date", return_value=date(2026, 10, 1)):
+            body = edits.units({}, "A,Missing", date(2026, 11, 1))
+        self.assertEqual(body["items"], {"A": [
+            {"unit": "g", "code": "g", "factor": "1", "unit_price": "0.2"},
+            {"unit": "pack", "code": "pack", "factor": "250", "unit_price": "50"}]})
+
     def test_undo_restores_pos_lines_and_unlocks(self):
         original = [line(1, "A", "9", "9"), line(2, "B", "1", "1")]
         self.repo.override.return_value = {"document_no": "D1", "original": original}
@@ -122,6 +151,26 @@ class AdminOnlyTest(unittest.TestCase):
                     response = getattr(client, method)(path, headers={"X-Portal-Request": "1"})
                     self.assertIn(response.status_code, (401, 403))
         connect.assert_not_called()
+
+    def test_document_numbers_with_slash_reach_the_routes(self):
+        from app.api import app
+        repo = MagicMock()
+        repo.transaction.return_value = nullcontext()
+        repo.lines.return_value = [line(1, "A", "2", "10")]
+        repo.override.return_value = {"original": [line(1, "A", "2", "10")]}
+        app.dependency_overrides[edits._admin] = lambda: {"username": "admin"}
+        self.addCleanup(app.dependency_overrides.pop, edits._admin, None)
+        client = TestClient(app)
+        with patch("app.document_edit_api.open_connection", MagicMock()), \
+                patch("app.document_edit_api.DocumentOverrideRepository", return_value=repo), \
+                patch("app.api.clear_report_cache"):
+            for method in ("get", "delete"):
+                with self.subTest(method=method):
+                    repo.lines.reset_mock()
+                    response = getattr(client, method)("/api/v1/document-edits/001RT102569%2F000023",
+                                                       headers={"X-Portal-Request": "1"})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    repo.lines.assert_called_with("001RT102569/000023", **({"for_update": True} if method == "delete" else {}))
 
 
 if __name__ == "__main__":

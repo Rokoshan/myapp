@@ -41,6 +41,7 @@ interface LineRow {
   invoice_ref: string | null
 }
 interface Override {
+  original: LineRow[] | null
   reason: string | null
   updated_by: string | null
   updated_at: string
@@ -72,18 +73,85 @@ interface Draft {
   material_unit: string
   qty: number | null
   material_cost: number | null
-  original?: { qty: number; material_cost: number }
+  original?: { qty: number; material_cost: number; material_unit: string }
 }
+interface UnitOption {
+  unit: string
+  code: string
+  factor: string
+  unit_price: string | null
+}
+interface Change {
+  key: string
+  label: string
+  detail: string
+  unsaved?: boolean
+}
+type Line = Pick<LineRow, 'material_code' | 'material_name' | 'material_unit'> & {
+  qty: number | string | null
+  material_cost: number | string | null
+}
+interface Head { document_date: string; branch: string }
 
 let nextKey = 1
 const money = (value: number) => formatMoney(value.toFixed(2))
+const quantity = (value: number | string | null) =>
+  Number(value ?? 0).toLocaleString('th-TH', { maximumFractionDigits: 3 })
 const amountOf = (rows: { qty: number | string | null; material_cost: number | string | null }[]) =>
   rows.reduce((sum, row) => sum + Number(row.qty ?? 0) * Number(row.material_cost ?? 0), 0)
 const toDraft = (line: LineRow): Draft => ({
   key: `l${line.line_no}`, line_no: line.line_no, material_code: line.material_code, material_name: line.material_name,
   material_unit: line.material_unit, qty: Number(line.qty), material_cost: Number(line.material_cost),
-  original: { qty: Number(line.qty), material_cost: Number(line.material_cost) },
+  original: { qty: Number(line.qty), material_cost: Number(line.material_cost), material_unit: line.material_unit },
 })
+const findUnit = (units: UnitOption[] | undefined, unit: string) =>
+  units?.find((u) => u.unit === unit || u.code === unit)
+
+// Lines are paired by material code in document order; unpaired lines are additions or deletions.
+function diffDocument(baseHead: Head, base: Line[], head: Head, lines: Line[]): Change[] {
+  const changes: Change[] = []
+  if (baseHead.document_date !== head.document_date) changes.push({ key: `date|${head.document_date}`,
+    label: 'วันที่เอกสาร', detail: `${formatDate(baseHead.document_date)} → ${formatDate(head.document_date)}` })
+  if (baseHead.branch !== head.branch) changes.push({ key: `branch|${head.branch}`,
+    label: 'สาขา', detail: `${baseHead.branch} → ${head.branch}` })
+  const group = (rows: Line[]) => rows.reduce((map, row) => {
+    map.set(row.material_code, [...(map.get(row.material_code) ?? []), row])
+    return map
+  }, new Map<string, Line[]>())
+  const before = group(base)
+  const after = group(lines)
+  for (const code of new Set([...before.keys(), ...after.keys()])) {
+    const olds = before.get(code) ?? []
+    const news = after.get(code) ?? []
+    for (let i = 0; i < Math.max(olds.length, news.length); i++) {
+      const oldRow = olds[i]
+      const newRow = news[i]
+      const label = `${code} · ${(newRow ?? oldRow).material_name}`
+      if (!oldRow) {
+        changes.push({ key: `add|${code}|${i}|${newRow.material_unit}|${newRow.qty}|${newRow.material_cost}`, label,
+          detail: `เพิ่มบรรทัด ${quantity(newRow.qty)} ${newRow.material_unit} × ${money(Number(newRow.material_cost ?? 0))}` })
+        continue
+      }
+      if (!newRow) {
+        changes.push({ key: `delete|${code}|${i}`, label,
+          detail: `ลบบรรทัด (เดิม ${quantity(oldRow.qty)} ${oldRow.material_unit} × ${money(Number(oldRow.material_cost))})` })
+        continue
+      }
+      const parts: string[] = []
+      if (oldRow.material_unit !== newRow.material_unit) parts.push(`หน่วย ${oldRow.material_unit} → ${newRow.material_unit}`)
+      if (Number(oldRow.qty) !== Number(newRow.qty)) parts.push(`จำนวน ${quantity(oldRow.qty)} → ${quantity(newRow.qty)}`)
+      if (Number(oldRow.material_cost) !== Number(newRow.material_cost)) {
+        parts.push(`ต้นทุน/หน่วย ${money(Number(oldRow.material_cost))} → ${money(Number(newRow.material_cost ?? 0))}`)
+      }
+      if (parts.length) changes.push({ key: `edit|${code}|${i}|${parts.join('|')}`, label, detail: parts.join(' · ') })
+    }
+  }
+  const oldTotal = amountOf(base)
+  const newTotal = amountOf(lines)
+  if (Math.abs(oldTotal - newTotal) >= 0.005) changes.push({ key: `total|${newTotal.toFixed(2)}`,
+    label: 'ยอดรวม', detail: `${money(oldTotal)} → ${money(newTotal)} (${newTotal >= oldTotal ? '+' : ''}${money(newTotal - oldTotal)})` })
+  return changes
+}
 // Edited values are highlighted so the admin can see what differs from the loaded document.
 const changedStyle = { background: '#fff7e6', borderColor: '#fa8c16' }
 const changed = (flag: boolean) => (flag ? changedStyle : undefined)
@@ -153,10 +221,8 @@ function EditorForm({ documentNo, detail, branches }: { documentNo: string; deta
     mutationFn: () => api.put(`${PATH}/${encodeURIComponent(documentNo)}`, {
       document_date: documentDate?.format('YYYY-MM-DD'), branch, reason: reason.trim() || null,
       lines: drafts.map((row) => ({
-        line_no: row.line_no, qty: row.qty, material_cost: row.material_cost,
-        ...(row.line_no == null ? {
-          material_code: row.material_code, material_name: row.material_name, material_unit: row.material_unit,
-        } : {}),
+        line_no: row.line_no, qty: row.qty, material_cost: row.material_cost, material_unit: row.material_unit,
+        ...(row.line_no == null ? { material_code: row.material_code, material_name: row.material_name } : {}),
       })),
     }),
     onSuccess: async () => {
@@ -181,10 +247,74 @@ function EditorForm({ documentNo, detail, branches }: { documentNo: string; deta
   const dateChanged = documentDate.format('YYYY-MM-DD') !== head.document_date
   const branchChanged = branch !== head.branch
   const linesChanged = drafts.length !== loaded.length || drafts.some((row) => row.line_no == null
-    || row.qty !== row.original?.qty || row.material_cost !== row.original?.material_cost)
+    || row.qty !== row.original?.qty || row.material_cost !== row.original?.material_cost
+    || row.material_unit !== row.original?.material_unit)
   const reasonChanged = reason.trim() !== (detail.override?.reason ?? '')
   const dirty = dateChanged || branchChanged || linesChanged || (!!detail.override && reasonChanged)
   const branchOptions = useMemo(() => branches.map((b) => ({ value: b, label: b })), [branches])
+
+  const codes = useMemo(() => [...new Set(drafts.map((row) => row.material_code))].sort().join(','), [drafts])
+  const documentDay = documentDate.format('YYYY-MM-DD')
+  const unitsQuery = useQuery({
+    queryKey: ['document-edit-units', codes, documentDay],
+    queryFn: () => api.get<{ items: Record<string, UnitOption[]> }>(`${PATH}/units`,
+      { codes, document_date: documentDay }),
+    enabled: codes.length > 0,
+    staleTime: 5 * 60_000,
+    placeholderData: (previous) => previous,
+  })
+  const units = unitsQuery.data?.items ?? {}
+  const changeUnit = (row: Draft, unit: string) => {
+    const options = units[row.material_code]
+    const from = findUnit(options, row.material_unit)
+    const to = findUnit(options, unit)
+    let cost = row.material_cost
+    // Keep the value of the line: the cost scales with the unit size; without a usable cost use the price list.
+    if (from && to && cost && Number(from.factor) > 0) {
+      const exact = cost / Number(from.factor) * Number(to.factor)
+      cost = Math.round(exact * 100) / 100
+      if (Math.abs(exact - cost) > 1e-9) {
+        message.warning(`ต้นทุนต่อ${unit} คำนวณได้ ${exact.toLocaleString('th-TH', { maximumFractionDigits: 6 })} `
+          + `ปัดเป็น ${money(cost)} (ระบบเก็บทศนิยม 2 ตำแหน่ง) · ตรวจยอดรวมอีกครั้ง`)
+      }
+    } else if (to?.unit_price != null) {
+      cost = Number(to.unit_price)
+    }
+    setDraft(row.key, { material_unit: unit, material_cost: cost })
+  }
+
+  const [search, setSearch] = useState('')
+  // A sort is a snapshot of the order when the header is clicked, so rows stay put while their amounts are edited.
+  const [sortOrder, setSortOrder] = useState<'ascend' | 'descend' | null>(null)
+  const [sortedKeys, setSortedKeys] = useState<string[]>([])
+  const applySort = (order: 'ascend' | 'descend' | null) => {
+    setSortOrder(order)
+    const sign = order === 'descend' ? -1 : 1
+    setSortedKeys(order ? [...drafts].sort((a, b) =>
+      sign * ((a.qty ?? 0) * (a.material_cost ?? 0) - (b.qty ?? 0) * (b.material_cost ?? 0))).map((row) => row.key) : [])
+  }
+  const visible = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    const rows = term ? drafts.filter((row) => row.material_code.toLowerCase().includes(term)
+      || row.material_name.toLowerCase().includes(term)) : drafts
+    if (!sortOrder) return rows
+    const rank = new Map(sortedKeys.map((key, i) => [key, i]))
+    return [...rows].sort((a, b) => (rank.get(a.key) ?? Infinity) - (rank.get(b.key) ?? Infinity))
+  }, [drafts, search, sortOrder, sortedKeys])
+
+  const changes = useMemo(() => {
+    const posLines = detail.override?.original?.length ? detail.override.original : loaded
+    const posHead = { document_date: posLines[0].document_date, branch: posLines[0].branch }
+    const current = { document_date: documentDay, branch }
+    const fromPos = diffDocument(posHead, posLines, current, drafts)
+    const unsaved = diffDocument({ document_date: head.document_date, branch: head.branch }, loaded, current, drafts)
+    const posKeys = new Set(fromPos.map((change) => change.key))
+    const unsavedKeys = new Set(unsaved.map((change) => change.key))
+    return [
+      ...fromPos.map((change) => ({ ...change, unsaved: unsavedKeys.has(change.key) })),
+      ...unsaved.filter((change) => !posKeys.has(change.key)).map((change) => ({ ...change, unsaved: true })),
+    ]
+  }, [detail.override, loaded, head, documentDay, branch, drafts])
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -229,14 +359,42 @@ function EditorForm({ documentNo, detail, branches }: { documentNo: string; deta
         <Input value={reason} maxLength={500} placeholder="เหตุผลการแก้ไข (ไม่บังคับ)"
           style={{ flex: 1, minWidth: 240 }} aria-label="เหตุผลการแก้ไข" onChange={(e) => setReason(e.target.value)} />
       </Flex>
-      <Table<Draft> rowKey="key" size="small" dataSource={drafts}
+      <Input.Search allowClear value={search} onChange={(e) => setSearch(e.target.value)}
+        placeholder="ค้นหาวัตถุดิบในเอกสารนี้: รหัสหรือชื่อ" aria-label="ค้นหาวัตถุดิบในเอกสาร" style={{ maxWidth: 420 }} />
+      <Table<Draft> rowKey="key" size="small" dataSource={visible}
         pagination={{ defaultPageSize: 50, showSizeChanger: true, hideOnSinglePage: true }}
+        locale={{ emptyText: search ? 'ไม่พบวัตถุดิบที่ค้นหา' : undefined }}
+        onChange={(_, __, sorter) => {
+          const order = (Array.isArray(sorter) ? sorter[0]?.order : sorter.order) ?? null
+          if (order !== sortOrder) applySort(order)
+        }}
         columns={[
           { title: '#', key: 'no', width: 60, render: (_, row) => row.line_no == null
             ? <Tag color="green">ใหม่</Tag> : row.line_no },
           { title: 'รหัส', dataIndex: 'material_code', width: 120 },
           { title: 'วัตถุดิบ', dataIndex: 'material_name' },
-          { title: 'หน่วย', dataIndex: 'material_unit', width: 90 },
+          { title: 'หน่วย', key: 'unit', width: 150, render: (_, row) => {
+            const options = units[row.material_code] ?? []
+            const current = findUnit(options, row.material_unit)
+            const unitChanged = !!row.original && row.material_unit !== row.original.material_unit
+            return (
+              <Space direction="vertical" size={2} style={{ width: '100%' }}>
+                <Select size="small" value={current?.unit ?? row.material_unit} aria-label="หน่วย"
+                  style={{ width: '100%' }} status={unitChanged ? 'warning' : undefined}
+                  loading={unitsQuery.isFetching && !options.length} popupMatchSelectWidth={false}
+                  options={[
+                    ...(current ? [] : [{ value: row.material_unit, label: row.material_unit }]),
+                    ...options.map((u) => ({
+                      value: u.unit,
+                      label: `${u.unit} (×${quantity(u.factor)}${u.unit_price != null ? ` · ${money(Number(u.unit_price))}` : ''})`,
+                    })),
+                  ]}
+                  labelRender={({ value }) => String(value)}
+                  onChange={(unit: string) => changeUnit(row, unit)} />
+                {unitChanged && <Tag color="orange" style={{ marginInlineEnd: 0 }}>เดิม: {row.original?.material_unit}</Tag>}
+              </Space>
+            )
+          } },
           { title: 'จำนวน', key: 'qty', width: 140, render: (_, row) => (
             <InputNumber value={row.qty} precision={3} aria-label="จำนวน"
               style={{ width: '100%', ...changed(!!row.original && row.qty !== row.original.qty) }}
@@ -245,7 +403,7 @@ function EditorForm({ documentNo, detail, branches }: { documentNo: string; deta
             <InputNumber value={row.material_cost} min={0} precision={2} aria-label="ต้นทุนต่อหน่วย"
               style={{ width: '100%', ...changed(!!row.original && row.material_cost !== row.original.material_cost) }}
               onChange={(value) => setDraft(row.key, { material_cost: value })} />) },
-          { title: 'ยอดรวม', key: 'amount', width: 120, align: 'right',
+          { title: 'ยอดรวม', key: 'amount', width: 120, align: 'right', sorter: true, sortOrder,
             render: (_, row) => money((row.qty ?? 0) * (row.material_cost ?? 0)) },
           { title: '', key: 'remove', width: 50, render: (_, row) => (
             <Button type="text" danger icon={<DeleteOutlined />} aria-label="ลบบรรทัด" disabled={drafts.length === 1}
@@ -261,6 +419,16 @@ function EditorForm({ documentNo, detail, branches }: { documentNo: string; deta
         </Typography.Text>
         {incomplete && <Typography.Text type="warning">กรอกจำนวนและต้นทุนให้ครบทุกบรรทัด</Typography.Text>}
       </Flex>
+      <Card size="small" title={`สรุปการแก้ไขเทียบกับข้อมูลจาก POS (${changes.length})`}>
+        {changes.length ? (
+          <Table<Change> rowKey="key" size="small" pagination={false} dataSource={changes} columns={[
+            { title: 'รายการ', dataIndex: 'label', width: 320 },
+            { title: 'การเปลี่ยนแปลง', dataIndex: 'detail' },
+            { title: 'สถานะ', key: 'status', width: 130, render: (_, row) => row.unsaved
+              ? <Tag color="orange">ยังไม่บันทึก</Tag> : <Tag color="blue">บันทึกแล้ว</Tag> },
+          ]} />
+        ) : <Typography.Text type="secondary">ยังไม่มีการแก้ไข · ข้อมูลตรงกับ POS</Typography.Text>}
+      </Card>
       {!!detail.history.length && (
         <Collapse size="small" items={[{
           key: 'history', label: `ประวัติการแก้ไข (${detail.history.length})`,
@@ -306,7 +474,7 @@ export function DocumentEditsPage() {
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <Typography.Title level={3} style={{ margin: 0 }}>แก้ไขเอกสาร POS</Typography.Title>
       <Alert type="info" showIcon message="แก้ไขเอกสารที่ดึงมาจาก POS (เฉพาะ Admin)"
-        description={'แก้ได้: วันที่เอกสาร สาขา จำนวน ต้นทุนต่อหน่วย และเพิ่ม/ลบบรรทัด · เอกสารที่บันทึกแล้วจะถูกล็อก '
+        description={'แก้ได้: วันที่เอกสาร สาขา หน่วย จำนวน ต้นทุนต่อหน่วย และเพิ่ม/ลบบรรทัด · เอกสารที่บันทึกแล้วจะถูกล็อก '
           + 'การดึงข้อมูลจาก POS ครั้งถัดไปและการเติมราคาอัตโนมัติจะข้ามเอกสารนี้ · กด "ยกเลิกการแก้ไข" เพื่อคืนค่าจาก POS'} />
       <Card size="small">
         <Flex wrap gap="small" align="center" style={{ marginBottom: 12 }}>
@@ -334,7 +502,8 @@ export function DocumentEditsPage() {
               ? `${row.from_branch} → ${row.branch}` : row.branch },
             { title: 'อ้างอิง', key: 'ref', width: 140, render: (_, row) => row.invoice_ref ?? row.document_ref ?? '-' },
             { title: 'บรรทัด', dataIndex: 'line_count', width: 75, align: 'right' },
-            { title: 'ยอดรวม', dataIndex: 'amount', width: 120, align: 'right', render: formatMoney },
+            { title: 'ยอดรวม', dataIndex: 'amount', width: 120, align: 'right', render: formatMoney,
+              sorter: (a, b) => Number(a.amount ?? 0) - Number(b.amount ?? 0) },
             { title: 'สถานะ', key: 'status', width: 160, render: (_, row) => row.locked
               ? <Tag color="orange" title={row.reason ?? undefined}>แก้ไขแล้ว · {row.updated_by ?? '-'}</Tag>
               : <Tag>POS</Tag> },

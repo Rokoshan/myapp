@@ -274,12 +274,14 @@ def lines(response: Response, _: Annotated[dict, Depends(_viewer)], year: Year, 
                 "item": f"{row['material_code']} {row['material_name']} x{row['quantity']:g} {row['material_unit'] or ''}",
                 "amount": float(Decimal(row["amount"] or 0)), "account": "exp_waste", "excluded_reason": None,
                 "mapped": True, "pending_review": None} for row in waste]
+    has_petty_cash = any(row["source"] == "petty_cash" and row["month"] == month and row["branchkey"] == branch_key
+                         for row in rows)
     for row in rows:
         row_month = row["month"] if row["month"] is not None or row["line_type"] != "bonus" else BONUS_MONTH
         if row_month != month or row["branchkey"] != branch_key:
             continue
         account, reason, mapped = classify(row["source"], row["branchkey"], row["line_type"], row["cost_group"],
-                                           row["item"], has_stock_only)
+                                           row["item"], has_stock_only, has_petty_cash)
         result.append({"source": row["source"], "line_type": row["line_type"], "cost_group": row["cost_group"],
                        "item": row["item"], "amount": float(Decimal(row["amount"] or 0)), "account": account,
                        "excluded_reason": reason, "mapped": mapped,

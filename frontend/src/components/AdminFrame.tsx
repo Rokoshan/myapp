@@ -11,7 +11,9 @@ export function AdminFrame({ src, title }: { src: string; title: string }) {
     if (!doc?.body || !frame.current) return
     doc.body.style.padding = '0'
     doc.body.style.background = 'transparent'
-    const resize = () => { if (frame.current) frame.current.style.height = `${doc.documentElement.scrollHeight}px` }
+    // The body's own height, not documentElement.scrollHeight: that never drops below the frame's current
+    // height, so the frame would not shrink when the content gets shorter (e.g. switching to a short tab).
+    const resize = () => { if (frame.current) frame.current.style.height = `${Math.ceil(doc.body.getBoundingClientRect().height)}px` }
     observer.current?.disconnect()
     observer.current = new ResizeObserver(resize)
     observer.current.observe(doc.body)

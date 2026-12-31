@@ -12,14 +12,24 @@ from app.services.pnl_report import ENTERTAIN_REPLACED, build_report, classify, 
     ("expenses", "3", "expense", "ดอกเบี้ยเงินกู้", "ดอกเบี้ย เงินกู้ธนาคาร", "interest"),
     ("expenses", "1", "expense", "ค่าบริการ", "วัน แบงค็อก ค่าเช่า=139,080 ค่าบริการ=175,552", None),
     ("expenses", "13", "expense", "ค่าบริการ", "งานซ่อมตู้เย็น", "exp_other"),
-    ("expenses", "7", "expense", "ค่าใช้จ่ายครัวกลาง", "กระดาษความร้อน", "exp_other"),
-    ("expenses", "1", "expense", "ค่าใช้จ่ายครัวกลาง", "ดูดไขมัน CK", "hq_kitchen"),
+    ("expenses", "7", "expense", "ค่าใช้จ่ายครัวกลาง", "กระดาษความร้อน", None),
+    ("expenses", "1", "expense", "ค่าใช้จ่ายครัวกลาง", "ดูดไขมัน CK", "hq_transport"),
+    ("expenses", "1", "expense", "ค่าใช้จ่ายครัวกลาง", "งานปรับปรุงครัวใหม่ CK", "hq_kitchen"),
     ("expenses", "1", "expense", "บัตรเครดิต", "fee", "hq_admin"),
     ("rental", "5", "expense", "เงินมัดจำ", "เงินมัดจำ", None),
     ("rental", "1", "expense", "ค่าไฟ", "ค่าไฟฟ้า", "hq_utility"),
     ("salary", "7", "other", "other", "other", "rev_other"),
     ("salary", "1", "service", "service", "service", "hq_salary"),
-    ("petty_cash", "7", "expense", "ค่าน้ำแข็ง", "น้ำแข็ง", None),
+    ("petty_cash", "7", "expense", "ค่ารถ", "แท็กซี่", None),
+    ("petty_cash", "7", "expense", "อาหาร", "หมู", "cogs_petty_food"),
+    ("petty_cash", "7", "expense", "ขนมหวาน", "นม", "cogs_petty_dessert"),
+    ("petty_cash", "7", "expense", "อื่น", "น้ำแข็ง", "exp_other"),
+    ("petty_cash", "7", "expense", "ส่วนลด", "ส่วนลด", "exp_other"),
+    ("petty_cash", "1", "expense", "อาหาร", "หมู", "hq_transport"),
+    ("petty_cash", "1", "expense", "เครื่องดื่ม", "น้ำ", "hq_transport"),
+    ("petty_cash", "1", "expense", "ขนมหวาน", "นม", "hq_transport"),
+    ("petty_cash", "1", "expense", "อื่น", "น้ำแข็ง", "hq_admin"),
+    ("branch_expense", "7", "expense", "เงินสดย่อย(เบ็ดเตล็ด)", "", "exp_admin_misc"),
 ])
 def test_classify(source, branchkey, line_type, group, item, expected):
     account, reason, _ = classify(source, branchkey, line_type, group, item)
@@ -31,9 +41,42 @@ def test_classify_flags_unknown_group():
     assert classify("expenses", "7", "expense", "หมวดใหม่", "x") == ("exp_other", None, False)
 
 
+def test_build_report_petty_cash_replaces_branch_expense_only_where_present():
+    branches = [{"branchkey": "7", "key": "Terminal", "name_en": "T21", "name_th": "อโศก"},
+                {"branchkey": "6", "key": "Mercury", "name_en": "MV", "name_th": "เมอคิวรี"}]
+    lines = [line("branch_expense", 3, "7", "เงินสดย่อย(เบ็ดเตล็ด)", 500),
+             line("petty_cash", 3, "7", "อาหาร", 120),
+             line("petty_cash", 3, "7", "เครื่องดื่ม", 30),
+             line("petty_cash", 3, "7", "อื่น", 40),
+             line("petty_cash", 3, "7", "ค่ารถ", 99),
+             line("expenses", 3, "7", "ค่ารถ(อาหาร)", 60),
+             line("branch_expense", 3, "6", "เงินสดย่อย(เบ็ดเตล็ด)", 200)]
+
+    report = build_report(2026, branches, lines, sales=[], stock=[])
+
+    t21 = report["branches"]["Terminal"]["months"]["Mar"]
+    assert (t21["cogs_petty_food"], t21["cogs_petty_drink"], t21["cogs_food"], t21["cogs"]) == (120, 30, 120, 150)
+    assert (t21["exp_other"], t21["exp_admin_misc"], t21["exp_transport_food"]) == (40, 0, 60)
+    assert report["branches"]["Mercury"]["months"]["Mar"]["exp_admin_misc"] == 200
+    assert {(e["source"], e["cost_group"]) for e in report["excluded"]} == {
+        ("branch_expense", "เงินสดย่อย(เบ็ดเตล็ด)"), ("petty_cash", "ค่ารถ")}
+    assert any(w.startswith("ยังไม่มีเงินสดย่อย") and "Mar (MV)" in w for w in report["warnings"])
+
+
 def line(source, month, branchkey, group, amount, line_type="expense", item=""):
     return {"source": source, "month": month, "branchkey": branchkey, "line_type": line_type,
             "cost_group": group, "item": item, "amount": amount}
+
+
+def test_repository_lines_include_petty_cash_workbook_lines():
+    from app.repositories.pnl_report_repository import PnlReportRepository
+    repo = PnlReportRepository(MagicMock())
+    repo.ensure_equipment_table = MagicMock()
+    petty = {"source": "petty_cash", "month": 11, "branchkey": "7", "line_type": "petty_cash",
+             "cost_group": "อาหาร", "item": "ไข่", "amount": 120}
+    repo._all = MagicMock(side_effect=lambda sql, params: [petty] if "FROM petty_cash_lines" in sql else [])
+
+    assert repo.lines(2026) == [petty]
 
 
 def test_build_report_totals_allocation_and_bonus():

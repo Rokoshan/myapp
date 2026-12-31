@@ -142,6 +142,12 @@
     .paren { display: inline-block; white-space: nowrap; }
     /* Deduction rows (หัก ...): warm highlight on the row name only. */
     table.pl tr.ded td:first-child { background: #fff4ea; color: #b5470f; font-weight: 600; box-shadow: inset 3px 0 0 #f08a4b; }
+    /* Base Sales row: the revenue that COGS percentages are calculated on (cool tone, unlike deductions). */
+    table.pl tr.base td { background: #eaf4fb !important; color: #14507a; font-weight: 700;
+      border-top: 1px dashed #8dbbdf; border-bottom: 1px dashed #8dbbdf; }
+    table.pl tr.base td:first-child { padding-left: 26px; box-shadow: inset 4px 0 0 #2f7ebc; }
+    table.pl tr.base td.pct { color: #2f7ebc; font-weight: 700; }
+    .rownote { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; color: #4f7896; }
     td.al { background: #fff1e6 !important; color: #ad4e00 !important; font-weight: 700; }
     td.click { cursor: pointer; text-decoration: underline dotted #bdb5aa; text-underline-offset: 3px; }
     td.click:hover { background: var(--soft) !important; }
@@ -307,7 +313,7 @@
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const MONTH_TH = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
   const SOURCES = [["sales", "ยอดขาย POS"], ["stock", "สต๊อก/รับเข้า"], ["stock_close", "สต๊อกสิ้นเดือน"], ["expenses", "ค่าใช้จ่าย"],
-    ["branch_expense", "ค่าใช้จ่ายสาขา/เงินสดย่อย"], ["salary", "เงินเดือน"], ["rental", "ค่าเช่า/น้ำไฟ"],
+    ["branch_expense", "ค่าใช้จ่ายสาขา"], ["petty_cash", "เงินสดย่อย"], ["salary", "เงินเดือน"], ["rental", "ค่าเช่า/น้ำไฟ"],
     ["stock_only", "Stock Only"], ["waste", "Waste (Records)"], ["equipment", "อุปกรณ์ห้องอาหาร (Records)"]];
   const HQ_KEYS = ["hq_salary", "hq_transport", "hq_rent", "hq_utility", "hq_kitchen", "hq_admin", "hq_depr"];
   const PALETTE = ["#d65a32", "#2f7ebc", "#2e9e6a", "#c99a1e", "#8e5bb5", "#d6457a", "#17a2a2", "#6b7a8f", "#a0522d", "#5b8c2a"];
@@ -327,11 +333,14 @@
     row("รายได้ Service charge", "rev_service", "rev"),
     row("รายได้อื่น (หักพนักงาน)", "rev_other", "rev"),
     row("รวมรายได้จากการขายและบริการ", "revenue", null, "tot"),
+    { t: "base", label: "ยอดขายฐานคำนวณต้นทุนขาย (Base Sales)", key: "food_rev",
+      note: "ยอดรวมขายสินค้า · ไม่รวม SV, รายได้อื่น และ VAT · ใช้คำนวณต้นทุนขาย (COGS)" },
     sec("ต้นทุนขาย (COGS)", "cogs"),
     ...[["food", "อาหาร"], ["drink", "เครื่องดื่ม"], ["dessert", "ขนมหวาน"]].flatMap(([c, name]) => [
       { t: "grp", label: `ต้นทุนสินค้า${name}`, key: `cogs_${c}`, sec: "cogs", grp: c },
       { t: "sub2", label: "สินค้าต้นงวด", key: `cogs_open_${c}`, sec: "cogs", grp: c },
       { t: "sub2", label: "ซื้อ/รับเข้า", key: `cogs_pur_${c}`, sec: "cogs", grp: c },
+      { t: "sub2", label: "เงินสดย่อย", key: `cogs_petty_${c}`, sec: "cogs", grp: c },
       { t: "sub2", label: "หัก สินค้าปลายงวด", key: `cogs_close_${c}`, sec: "cogs", grp: c, ded: true },
       { t: "sub2", label: "หัก Training, Audit และ Entertain (Stock Only)", key: `cogs_tae_${c}`, sec: "cogs", grp: c, ded: true },
       { t: "sub2", label: "หัก Waste", key: `cogs_waste_${c}`, sec: "cogs", grp: c, ded: true },
@@ -380,7 +389,8 @@
     row("EBITDA หลังปันส่วน", "ebitda", null, "tot"),
   ];
   // Keys that come from imported lines (drill-down available); revenue/COGS come from POS and stock documents.
-  const LINE_KEY = key => key === "rev_other" || key === "interest" || (key.startsWith("exp_") && key !== "exp_supplies")
+  const LINE_KEY = key => key === "rev_other" || key === "interest" || key.startsWith("cogs_petty_")
+    || (key.startsWith("exp_") && key !== "exp_supplies")
     || (key.startsWith("hq_") && key !== "hq_alloc");
 
   const state = {
@@ -768,6 +778,10 @@
         toggle.onclick = () => { set.has(id) ? set.delete(id) : set.add(id); render(); };
         first.append(toggle);
       } else first.append(...labelNodes(r.label));
+      if (r.note) {
+        first.append(cell("span", r.note, "rownote"));
+        first.title = r.note;
+      }
       tr.append(first);
       if (r.t === "sec") {
         cols.forEach(c => { const td = cell("td", ""); td.colSpan = c.variance || state.pct ? 2 : 1; tr.append(td); });
@@ -798,7 +812,8 @@
         }
         tr.append(td);
         if (state.pct) {
-          const p = cell("td", r.key === "revenue" ? (v.revenue ? "100%" : "–") : pct(x, baseFor(r.key, v)), "pct" + alt + (warn ? " al" : ""));
+          const p = cell("td", r.key === "revenue" ? (v.revenue ? "100%" : "–")
+            : r.t === "base" ? "" : pct(x, baseFor(r.key, v)), "pct" + alt + (warn ? " al" : ""));
           if (warn) p.title = warn;
           tr.append(p);
         }

@@ -34,12 +34,18 @@ class PnlReportRepository(PnlEquipmentRepository):
             "WHERE s.branchkey <> '1' ORDER BY CAST(s.branchkey AS UNSIGNED), s.branchkey")
 
     def lines(self, year: int) -> list[dict]:
-        """pnl_lines of the year plus restaurant equipment records (source equipment, amount before VAT)."""
+        """pnl_lines of the year plus restaurant equipment records (source equipment, amount before VAT) and
+        petty cash workbook lines (petty_cash_lines from app/jobs/petty_cash_job.py, cost_group = expense_type)."""
         self.ensure_equipment_table()
         rows = self._all(
             "SELECT source, MONTH(period_month) AS month, branchkey, line_type, cost_group, item, "
             "SUM(amount) AS amount FROM pnl_lines WHERE period_year = %s "
             "GROUP BY source, period_month, branchkey, line_type, cost_group, item", (year,))
+        rows += self._all(
+            "SELECT 'petty_cash' AS source, MONTH(period_month) AS month, branchkey, 'petty_cash' AS line_type, "
+            "expense_type AS cost_group, item, SUM(amount) AS amount FROM petty_cash_lines "
+            "WHERE period_month >= %s AND period_month < %s GROUP BY period_month, branchkey, expense_type, item",
+            (date(year, 1, 1), date(year + 1, 1, 1)))
         return rows + self._all(
             "SELECT 'equipment' AS source, MONTH(entry_date) AS month, branchkey, 'record' AS line_type, "
             "%s AS cost_group, item_name AS item, "

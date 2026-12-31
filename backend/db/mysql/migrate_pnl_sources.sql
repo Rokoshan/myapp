@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS pnl_imports (
 --   expense (expenses, branch_expense, rental, petty_cash), salary, service (the <Mon>_SV column of
 --   salary rows), bonus (annual: period_month NULL) and other (ตารางเงินหักจาก SV).
 -- branch_expense has a เงินสดย่อย(เบ็ดเตล็ด) type and petty_cash holds the same spending itemised;
--- pick one of them per report so petty cash is not counted twice.
+-- the P&L uses petty_cash for a branch-month that has it and branch_expense only otherwise.
 CREATE OR REPLACE VIEW pnl_lines AS
 SELECT 'expenses' AS source, YEAR(period_month) AS period_year, period_month, branchkey,
        'expense' AS line_type, COALESCE(cost_group, 'ไม่ระบุหมวด') AS cost_group, item, amount
