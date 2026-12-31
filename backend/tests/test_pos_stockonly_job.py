@@ -41,6 +41,7 @@ class StockOnlyJobMainTests(unittest.IsolatedAsyncioTestCase):
                 with patch.dict("sys.modules", {"app.engines.pos_scraper": fake_module}), \
                      patch.object(job, "default_month_year", return_value=(12, 2026)), \
                      patch.object(job, "configure_logging", return_value=Path("test.log")) as configure, \
+                     patch.object(job, "refresh_pnl_report") as refresh, \
                      self.assertLogs(job.logger.name, level="INFO") as logs:
                     if error is None:
                         await job.main()
@@ -51,5 +52,6 @@ class StockOnlyJobMainTests(unittest.IsolatedAsyncioTestCase):
                 fake_module.POSScraper.assert_called_once_with(headless=True, import_location='backoffice')
                 scraper.import_stockonly.assert_awaited_once_with(year=2026, month=12, max_concurrency=5, max_attempts=3)
                 scraper.close.assert_awaited_once()
+                refresh.assert_called_once_with([2026])
                 self.assertEqual(any("branches=2 rows=3" in line for line in logs.output), error is None)
                 self.assertEqual(any("job failed" in line for line in logs.output), error is not None)

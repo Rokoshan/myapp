@@ -31,8 +31,9 @@ WITHDRAWAL_PERMISSIONS = {"CENTRAL_KITCHEN": WITHDRAWALS_CK, "BRANCH": WITHDRAWA
 WASTE_CK = "waste.central_kitchen"
 WASTE_BRANCH = "waste.branch"
 STOCK_MOVEMENT = "stock_movement.view"
+PNL_VIEW = "pnl.view"
 PERMISSIONS = {"recipes.view", "recipes.edit", "recipes.publish", "material_cost.view", "food_cost.view",
-               *SCOPES, *WITHDRAWAL_PERMISSIONS.values(), WASTE_CK, WASTE_BRANCH, STOCK_MOVEMENT}
+               *SCOPES, *WITHDRAWAL_PERMISSIONS.values(), WASTE_CK, WASTE_BRANCH, STOCK_MOVEMENT, PNL_VIEW}
 SCHEMA_VERSION = 3
 
 

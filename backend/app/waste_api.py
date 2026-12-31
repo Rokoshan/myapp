@@ -254,7 +254,8 @@ def confirm(branch: str, doc_id: int, data: WasteRevision, user: User):
         with repo.transaction():
             _draft(repo, branch, doc_id, data.revision)
             repo.confirm(doc_id, user["username"])
-            return _result(repo, branch, doc_id)
+            result = _result(repo, branch, doc_id)
+    return result
 
 
 @router.post("/{branch}/documents/{doc_id}/cancel")
@@ -269,4 +270,5 @@ def cancel(branch: str, doc_id: int, data: WasteRevision, user: User):
                 raise HTTPException(409, "เอกสารถูกยกเลิกแล้ว")
             _check_revision(row, data.revision)
             repo.cancel(doc_id, user["username"])
-            return _result(repo, branch, doc_id)
+            result = _result(repo, branch, doc_id)
+    return result

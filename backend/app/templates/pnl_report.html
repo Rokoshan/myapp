@@ -1,0 +1,1148 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Have a Zeed · P&amp;L Dashboard</title>
+  <style>
+    /* Layout follows HaveAZeed_Dashboard.html; colours follow the portal theme (ingredient_admin.html). */
+    :root {
+      color-scheme: light; --primary: #d65a32; --primary-d: #b44d2e; --soft: #fbefe6;
+      --text: #302e2b; --muted: #8a8178; --border: #d9d9d9; --line: #f0ece5; --head: #faf8f5;
+      --pos: #237804; --neg: #c0392b;
+      font-family: 'Sarabun', 'Noto Sans Thai', system-ui, sans-serif; font-size: 14px; color: var(--text); background: #f6f4f0;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 32px; }
+    main { max-width: 1440px; margin: auto; }
+    [hidden] { display: none !important; }
+    h3 { font-size: 15px; font-weight: 700; margin: 0 0 12px; }
+    .muted { color: var(--muted); font-size: 13px; line-height: 1.7; }
+
+    .hdr { display: flex; align-items: center; gap: 16px; padding: 18px 24px; border-radius: 14px; color: white;
+      background: linear-gradient(120deg, #c4502b, #d65a32 45%, #e88a5f); box-shadow: 0 6px 18px rgba(214, 90, 50, .22); }
+    .logo { width: 48px; height: 48px; border-radius: 12px; background: white; color: var(--primary); display: grid;
+      place-items: center; font-weight: 800; font-size: 18px; letter-spacing: -1px; flex: none; }
+    .hdr h1 { margin: 0; font-size: clamp(20px, 2.6vw, 26px); }
+    .hdr .sub { opacity: .9; font-size: 13px; margin-top: 2px; }
+    .hdr .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 2px; opacity: .85; }
+    .hdr-tools { margin-left: auto; text-align: right; }
+    .hdr-btn { font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: 8px; cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, .6); background: rgba(255, 255, 255, .15); color: white; }
+    .hdr-btn:hover { background: rgba(255, 255, 255, .28); }
+    .hdr-btn:disabled { opacity: .6; cursor: progress; }
+
+    .tabs { display: flex; gap: 4px; margin: 18px 0 0; border-bottom: 2px solid #e8e2d9; flex-wrap: wrap; }
+    .tab { border: 0; background: none; font: inherit; font-weight: 600; color: var(--muted); padding: 10px 18px; cursor: pointer;
+      border-bottom: 3px solid transparent; margin-bottom: -2px; white-space: nowrap; }
+    .tab:hover { color: var(--primary); }
+    .tab[aria-selected=true] { color: var(--primary); border-bottom-color: var(--primary); }
+
+    .card { background: white; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin: 16px 0; }
+    .ctrl { display: grid; gap: 10px; }
+    .crow { display: flex; align-items: flex-start; gap: 12px; }
+    .crow > .lbl { width: 56px; flex: none; font-weight: 700; font-size: 12px; color: var(--muted); padding-top: 6px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: white; border-radius: 16px;
+      height: 30px; padding: 0 12px; cursor: pointer; font: inherit; font-size: 13px; color: var(--text); }
+    .chip:hover { border-color: var(--primary); }
+    .chip.empty { border-style: dashed; border-color: #bdb5aa; color: var(--muted); }
+    .chip[aria-pressed=true] { border: 1px solid var(--primary); background: var(--soft); color: var(--primary-d); font-weight: 600; }
+    /* Fixed widths so bold (selected) and empty chips keep the same size. */
+    .chip.mchip { width: 64px; padding: 0; justify-content: center; }
+    .chip.ychip { width: 92px; padding: 0; justify-content: center; }
+    .chip.loading { cursor: progress; color: var(--muted); border-style: dotted; }
+    .chip.lazy { color: var(--muted); background: #faf8f5; }
+    .chip .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+    .link { border: 0; background: none; font: inherit; font-size: 12px; color: var(--primary); cursor: pointer; padding: 0 6px; height: 30px; }
+    .link:hover { text-decoration: underline; }
+    .sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
+
+    .btn { font: inherit; height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: white; cursor: pointer; color: var(--text); }
+    .btn:hover { border-color: var(--primary); color: var(--primary); }
+    .btn.small { height: 28px; padding: 0 10px; font-size: 12px; }
+    .seg { display: inline-flex; gap: 4px; padding: 4px; background: #ece8e1; border-radius: 10px; }
+    .seg button { border: 0; background: transparent; color: #6e6a63; height: 28px; padding: 0 14px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px; }
+    .seg button[aria-pressed=true] { background: white; color: var(--primary); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); font-weight: 600; }
+    select { font: inherit; height: 34px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; background: white; color: var(--text); min-width: 130px; }
+    select:focus, button:focus-visible, input:focus-visible { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(214, 90, 50, .15); }
+    .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+    .check input { accent-color: var(--primary); width: 16px; height: 16px; margin: 0; }
+    .bar { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; }
+    .bar .grow { flex: 1; }
+    .field { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin: 16px 0; }
+    .kc { position: relative; overflow: hidden; background: white; border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px 14px; }
+    .kc::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c, var(--primary)); }
+    .kl { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kv { font-size: 26px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
+    .ks { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 700; margin-right: 4px; }
+    .badge.up { background: #e8f5e1; color: var(--pos); }
+    .badge.down { background: #fdecea; color: var(--neg); }
+    .badge.flat { background: #f0ece5; color: var(--muted); }
+    .badge.new { background: var(--soft); color: var(--primary-d); }
+
+    .cgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+    .cgrid .wide { grid-column: 1 / -1; }
+    @media (max-width: 900px) { .cgrid { grid-template-columns: 1fr; } body { padding: 16px; } }
+    .chart { width: 100%; height: auto; display: block; }
+    .chart text { font-family: inherit; }
+    .chart .ax { font-size: 11px; fill: var(--muted); }
+    .chart .val { font-size: 11px; fill: var(--text); font-weight: 600; }
+    .chart .grid { stroke: #f0ece5; }
+    .chart .zero { stroke: #cfc7bb; }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+    .legend b { color: var(--text); font-weight: 600; }
+    .donut { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+    .donut svg { width: 200px; flex: none; }
+    .donut .legend { flex-direction: column; font-size: 13px; }
+    .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+
+    .scroll { overflow-x: auto; }
+    table { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; text-align: right; }
+    th { background: var(--head); font-weight: 700; font-size: 12px; color: #5f5850; }
+    th:first-child, td:first-child { text-align: left; }
+    table.tbl { width: 100%; }
+    tr.total td { font-weight: 800; background: var(--soft); border-top: 2px solid #ecc9b8; }
+    .rk { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-size: 11px; font-weight: 800; background: #f0ece5; color: #6e6a63; }
+    .rk.r1 { background: #f6d365; color: #6b4e00; }
+    .rk.r2 { background: #d9dde3; color: #3f4650; }
+    .rk.r3 { background: #e8b88a; color: #5c3410; }
+    .share { display: inline-flex; align-items: center; gap: 8px; }
+    .share i { display: block; height: 6px; border-radius: 3px; background: var(--primary); }
+    .bdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+    .neg { color: var(--neg); }
+    .pos { color: var(--pos); }
+
+    .alerts { font-size: 12px; color: #ad4e00; background: #fff4e8; border: 1px solid #ffd8b5; border-radius: 8px; padding: 4px 10px; }
+    .tblwrap { max-height: 760px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+    .topscroll { overflow-x: auto; overflow-y: hidden; margin-bottom: 4px; }
+    .topscroll > div { height: 1px; }
+    table.pl { min-width: 100%; }
+    table.pl thead th { position: sticky; top: 0; z-index: 2; border-bottom: 2px solid #e4ded5; }
+    table.pl th:first-child, table.pl td:first-child { position: sticky; left: 0; background: white; z-index: 1; min-width: 300px; max-width: 360px;
+      white-space: normal; border-right: 1px solid var(--line); }
+    table.pl thead th:first-child { z-index: 3; background: var(--head); }
+    table.pl th.colh { text-align: center; border-left: 1px solid var(--line); }
+    table.pl td.amt { border-left: 1px solid var(--line); }
+    table.pl .alt { background: #fcfaf7; }
+    table.pl .pct { color: var(--muted); font-size: 12px; }
+    tr.sec td { background: #f7efe8 !important; font-weight: 800; color: var(--primary-d); }
+    tr.tot td { font-weight: 700; border-top: 1px solid #e4ded5; }
+    tr.key td { background: var(--soft) !important; font-weight: 800; }
+    tr.sub td:first-child, tr.grp td:first-child { padding-left: 26px; }
+    tr.grp td:first-child { font-weight: 600; }
+    tr.sub2 td:first-child { padding-left: 50px; color: var(--muted); }
+    /* A bracketed part never splits: when the name wraps it moves to the next line as a whole. */
+    .paren { display: inline-block; white-space: nowrap; }
+    /* Deduction rows (หัก ...): warm highlight on the row name only. */
+    table.pl tr.ded td:first-child { background: #fff4ea; color: #b5470f; font-weight: 600; box-shadow: inset 3px 0 0 #f08a4b; }
+    td.al { background: #fff1e6 !important; color: #ad4e00 !important; font-weight: 700; }
+    td.click { cursor: pointer; text-decoration: underline dotted #bdb5aa; text-underline-offset: 3px; }
+    td.click:hover { background: var(--soft) !important; }
+    .toggle { border: 0; background: none; cursor: pointer; font: inherit; color: inherit; padding: 0; text-align: left; }
+    .yes { color: var(--pos); font-weight: 600; text-align: center; }
+    .no { color: var(--muted); text-align: center; }
+    #available th.sel { background: #fde3d3; color: var(--primary-d); }
+    #available td.no.gap { background: #fff4e5; color: #ad4e00; font-weight: 600; }
+    #available td.src.missing { background: #fff1d6; color: #ad4e00; font-weight: 700; border-left: 4px solid #fa8c16; }
+    #available td.src.none { background: #ffe7e3; color: #a8071a; font-weight: 700; border-left: 4px solid #e5484d; }
+    .legend { display: inline-block; padding: 0 6px; border-radius: 4px; font-weight: 600; }
+
+    .status { padding: 10px 14px; border-radius: 8px; border: 1px solid; margin: 12px 0; white-space: pre-line; }
+    .status.error { color: #a8071a; background: #fff2f0; border-color: #ffccc7; }
+    .status.info { color: #6e6a63; background: var(--head); border-color: var(--line); }
+    .status:empty { display: none; }
+    ul.list { margin: 0; padding-left: 20px; }
+    ul.list li { margin: 6px 0; line-height: 1.7; }
+    details { margin-top: 12px; }
+    details summary { cursor: pointer; font-weight: 600; }
+    details table { margin-top: 8px; }
+  </style>
+</head>
+<body>
+<main>
+  <header class="hdr">
+    <div class="logo" aria-hidden="true">HZ</div>
+    <div>
+      <div class="eyebrow">REPORTS</div>
+      <h1>Have a Zeed · P&amp;L Dashboard</h1>
+      <div class="sub" id="hdr-sub">กำลังโหลด…</div>
+    </div>
+    <div class="hdr-tools">
+      <button type="button" class="hdr-btn" id="reload" title="คำนวณรายงานใหม่จากฐานข้อมูล (ปกติเก็บผลไว้ 10 นาที)">⟳ โหลดข้อมูลใหม่</button>
+      <div class="sub" id="gen-at"></div>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="หน้ารายงาน">
+    <button type="button" class="tab" role="tab" data-tab="overview">ภาพรวม · Overview</button>
+    <button type="button" class="tab" role="tab" data-tab="pl">งบกำไรขาดทุน · P&amp;L</button>
+    <button type="button" class="tab" role="tab" data-tab="sss">Same Store Sales</button>
+    <button type="button" class="tab" role="tab" data-tab="exec">สรุปผู้บริหาร · Executive Summary</button>
+  </nav>
+
+  <section class="card ctrl" aria-label="ตัวกรอง">
+    <div class="crow" id="row-year"><span class="lbl">ปี</span><div class="chips" id="years"></div></div>
+    <div class="crow" id="row-month"><span class="lbl">เดือน</span>
+      <div class="chips"><span class="chips" id="months"></span><span class="sep"></span>
+        <button type="button" class="link" id="months-all">ทั้งหมด</button>
+        <button type="button" class="link" id="months-sales">เดือนที่มียอดขาย</button>
+        <button type="button" class="link" id="months-data">เดือนที่มีข้อมูลใดๆ</button>
+        <button type="button" class="link" id="months-clear">ล้าง</button>
+      </div>
+    </div>
+    <div class="crow"><span class="lbl">สาขา</span>
+      <div class="chips"><span class="chips" id="branches"></span><span class="sep"></span>
+        <button type="button" class="link" id="branches-all">ทั้งหมด</button>
+        <button type="button" class="link" id="branches-clear">ล้าง</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+
+  <!-- Overview -->
+  <section id="tab-overview" class="pane" role="tabpanel">
+    <div class="kpis" id="ov-kpis"></div>
+    <div class="cgrid">
+      <div class="card wide"><h3>รายได้รายเดือนแยกสาขา (Monthly Revenue)</h3><div id="ch-line"></div></div>
+      <div class="card"><h3>กำไรขั้นต้น vs กำไรสุทธิ (GP vs NP)</h3><div id="ch-gpnp"></div></div>
+      <div class="card"><h3>อัตรากำไรสุทธิ (NP Margin)</h3><div id="ch-npm"></div></div>
+      <div class="card"><h3>สัดส่วนรายได้ (Revenue Mix)</h3><div id="ch-mix"></div></div>
+      <div class="card"><h3>EBITDA แยกสาขา</h3><div id="ch-ebitda"></div></div>
+    </div>
+    <div class="card"><h3>สรุปรายสาขา (Branch Summary)</h3><div class="scroll"><table class="tbl" id="ov-table"></table></div></div>
+  </section>
+
+  <!-- P&L -->
+  <section id="tab-pl" class="pane" role="tabpanel" hidden>
+    <div class="card">
+      <div class="bar">
+        <div class="seg" role="group" aria-label="มุมมอง">
+          <button type="button" data-plview="branch">แยกสาขา · By Branch</button>
+          <button type="button" data-plview="month">รายเดือน · By Month</button>
+        </div>
+        <label class="check"><input type="checkbox" id="show-pct" checked> แสดง % ของรายได้</label>
+        <span class="alerts">⚠ COGS &gt; Food Cost ตามสูตร +2% (ไม่มีสูตร: ≥39%) · GP &lt;63% · Labor &gt;20% · Rent &gt;20%</span>
+        <span class="grow"></span>
+        <button type="button" class="btn" id="csv">ดาวน์โหลด CSV</button>
+      </div>
+      <h3 id="pl-title" style="margin-top:16px"></h3>
+      <!-- <p class="muted" style="margin-top:-6px">ตัวเลขในวงเล็บ = ติดลบ · % ต้นทุนขายคิดจากรายได้อาหาร+เครื่องดื่ม+ขนม รายการอื่นคิดจากรายได้รวม ·
+        คลิกหัวข้อหมวดเพื่อย่อ/ขยาย · คลิกตัวเลขค่าใช้จ่ายเพื่อดูรายการต้นทาง (เมื่อคอลัมน์เป็นสาขาเดียวและเดือนเดียว) ·
+        มุมมองรายเดือนที่เลือก 2 เดือนจะแสดงผลต่าง (Variance) ·
+        ต้นทุนขายหัก Training/Audit/Entertain (Stock Only) และ Waste (Records ที่ยืนยันแล้ว + Stock Only Finish Waste) ตามราคาทุนสูตรอาหาร
+        แล้วย้ายไปแสดงในค่าใช้จ่ายโดยตรง · Food Cost ตามสูตร = % ต้นทุนตามสูตรของเมนูที่ขาย (ราคาไม่รวม VAT) × รายได้อาหาร/เครื่องดื่ม/ขนม</p> -->
+      <div class="topscroll" id="pl-topscroll" aria-hidden="true"><div></div></div>
+      <div class="tblwrap" id="pl-wrap"><table class="pl" id="pl"></table></div>
+    </div>
+
+    <section class="card" id="drill" hidden>
+      <div class="bar">
+        <h3 id="drill-title" style="margin:0"></h3><span class="grow"></span>
+        <button type="button" class="btn small" id="drill-all">แสดงทุกรายการของสาขา/เดือนนี้</button>
+        <button type="button" class="btn small" id="drill-close">ปิด</button>
+      </div>
+      <p class="muted" id="drill-note"></p>
+      <div class="scroll"><table id="drill-table"></table></div>
+    </section>
+
+    <section class="card">
+      <h3>ข้อมูลที่นำเข้าแล้วในแต่ละเดือน</h3>
+      <p class="muted">ตรวจตามเดือนที่เลือกในตัวกรอง (หัวคอลัมน์สีส้ม) · ✓ = มีข้อมูล · – = ยังไม่มี (รายการที่มาจากแหล่งนี้จะเป็น 0) ·
+        <span class="legend" style="background:#ffe7e3;color:#a8071a">⚠ แดง</span> = ไม่มีเลยในเดือนที่เลือก ·
+        <span class="legend" style="background:#fff1d6;color:#ad4e00">⚠ ส้ม</span> = ขาดบางเดือนที่เลือก ·
+        สต๊อกสิ้นเดือน = มูลค่ายกยอดวันที่ 1 ของเดือนถัดไป</p>
+      <div class="scroll"><table id="available"></table></div>
+    </section>
+
+    <section class="card">
+      <h3>คำเตือนและรายการที่ต้องตรวจสอบ</h3>
+      <ul class="list" id="warnings"></ul>
+      <details id="pending-box"><summary>รายการรอยืนยันการลงบัญชี (ยังนับใน P&amp;L)</summary><div class="scroll"><table id="pending"></table></div></details>
+      <details><summary>รายการที่ไม่นับใน P&amp;L</summary><div class="scroll"><table id="excluded"></table></div></details>
+      <details id="unmapped-box"><summary>หมวดที่ยังไม่มีการจับคู่ (ลงบรรทัดสำรอง)</summary><div class="scroll"><table id="unmapped"></table></div></details>
+    </section>
+  </section>
+
+  <!-- Same Store Sales -->
+  <section id="tab-sss" class="pane" role="tabpanel" hidden>
+    <div class="card bar" id="sss-ctrl">
+      <label class="field">ปี A <select id="sss-a"></select></label>
+      <label class="field">เทียบกับปี B <select id="sss-b"></select></label>
+      <div class="seg" role="group" aria-label="ช่วงเวลา">
+        <button type="button" data-sss="month">รายเดือน · By Month</button>
+        <button type="button" data-sss="quarter">รายไตรมาส · By Quarter</button>
+      </div>
+    </div>
+    <div class="status info" id="sss-empty" hidden></div>
+    <div id="sss-body">
+      <div class="kpis" id="sss-kpis"></div>
+      <div class="card"><h3>การเติบโตของสาขาเดิม (SSS Growth %)</h3><div id="ch-sss"></div></div>
+      <div class="cgrid">
+        <div class="card"><h3>เปรียบเทียบตามช่วงเวลา</h3><div class="scroll"><table class="tbl" id="sss-period"></table></div></div>
+        <div class="card"><h3>เปรียบเทียบรายสาขา</h3><div class="scroll"><table class="tbl" id="sss-branch"></table></div></div>
+      </div>
+      <p class="muted" id="sss-note"></p>
+    </div>
+  </section>
+
+  <!-- Executive Summary -->
+  <section id="tab-exec" class="pane" role="tabpanel" hidden>
+    <div class="status info" id="ex-head"></div>
+    <div class="kpis" id="ex-kpis"></div>
+    <div class="card"><h3>ประเด็นสำคัญ (Key Insights)</h3><ul class="list" id="ex-insights"></ul></div>
+    <div class="card"><h3>เปรียบเทียบรายสาขา (Same-period YoY)</h3><div class="scroll"><table class="tbl" id="ex-table"></table></div></div>
+  </section>
+</main>
+<script>
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const MONTH_TH = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+  const SOURCES = [["sales", "ยอดขาย POS"], ["stock", "สต๊อก/รับเข้า"], ["stock_close", "สต๊อกสิ้นเดือน"], ["expenses", "ค่าใช้จ่าย"],
+    ["branch_expense", "ค่าใช้จ่ายสาขา/เงินสดย่อย"], ["salary", "เงินเดือน"], ["rental", "ค่าเช่า/น้ำไฟ"],
+    ["stock_only", "Stock Only"], ["waste", "Waste (Records)"], ["equipment", "อุปกรณ์ห้องอาหาร (Records)"]];
+  const HQ_KEYS = ["hq_salary", "hq_transport", "hq_rent", "hq_utility", "hq_kitchen", "hq_admin", "hq_depr"];
+  const PALETTE = ["#d65a32", "#2f7ebc", "#2e9e6a", "#c99a1e", "#8e5bb5", "#d6457a", "#17a2a2", "#6b7a8f", "#a0522d", "#5b8c2a"];
+  const C = { gp: "#2e9e6a", np: "#2f7ebc", ebitda: "#c99a1e", neg: "#c0392b", purple: "#8e5bb5" };
+  // cogsGap: actual COGS % may exceed the recipe food cost % by this many points; cogs: threshold without recipes.
+  const ALERTS = { cogsGap: 2, cogs: 39, gp: 63, labor: 20, rent: 20 };
+  // Soft-opening months left out of Same Store Sales, keyed by Buddhist year then branch name_en.
+  const SSS_EXCLUDE = { 2568: { "Siam Discovery": ["Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], "Icon Siam": ["Oct", "Nov", "Dec"] } };
+
+  const sec = (label, id) => ({ t: "sec", label, id });
+  const row = (label, key, s = null, t = "sub") => ({ t, label, key, sec: s });
+  const ROWS = [
+    sec("รายได้ (Revenue)", "rev"),
+    row("รายได้จากการขายอาหาร", "rev_food", "rev"),
+    row("รายได้จากการขายเครื่องดื่ม", "rev_drink", "rev"),
+    row("รายได้จากการขายขนมหวาน", "rev_dessert", "rev"),
+    row("รายได้ Service charge", "rev_service", "rev"),
+    row("รายได้อื่น (หักพนักงาน)", "rev_other", "rev"),
+    row("รวมรายได้จากการขายและบริการ", "revenue", null, "tot"),
+    sec("ต้นทุนขาย (COGS)", "cogs"),
+    ...[["food", "อาหาร"], ["drink", "เครื่องดื่ม"], ["dessert", "ขนมหวาน"]].flatMap(([c, name]) => [
+      { t: "grp", label: `ต้นทุนสินค้า${name}`, key: `cogs_${c}`, sec: "cogs", grp: c },
+      { t: "sub2", label: "สินค้าต้นงวด", key: `cogs_open_${c}`, sec: "cogs", grp: c },
+      { t: "sub2", label: "ซื้อ/รับเข้า", key: `cogs_pur_${c}`, sec: "cogs", grp: c },
+      { t: "sub2", label: "หัก สินค้าปลายงวด", key: `cogs_close_${c}`, sec: "cogs", grp: c, ded: true },
+      { t: "sub2", label: "หัก Training, Audit และ Entertain (Stock Only)", key: `cogs_tae_${c}`, sec: "cogs", grp: c, ded: true },
+      { t: "sub2", label: "หัก Waste", key: `cogs_waste_${c}`, sec: "cogs", grp: c, ded: true },
+    ]),
+    row("รวมต้นทุนขาย", "cogs", null, "tot"),
+    row("Food Cost ตามสูตร (ต้นทุนมาตรฐานของเมนูที่ขาย)", "food_cost_recipe", "cogs"),
+    row("ผลต่าง ต้นทุนขายจริง − Food Cost ตามสูตร", "cogs_vs_recipe", "cogs"),
+    row("กำไรขั้นต้น (Gross Profit)", "gross_profit", null, "key"),
+    sec("ค่าใช้จ่ายโดยตรง (Direct Expenses)", "direct"),
+    row("ค่าใช้จ่ายเกี่ยวกับพนักงาน (เงินเดือน Service โบนัส)", "exp_salary", "direct"),
+    row("ค่าใช้จ่ายเกี่ยวข้องกับพนักงาน (อาหาร)", "exp_staff_food", "direct"),
+    row("ค่าใช้จ่าย Training, Audit และ Entertain", "exp_training", "direct"),
+    row("สถานที่และอุปกรณ์ (ค่าเช่าร้าน)", "exp_rent", "direct"),
+    row("สถานที่และอุปกรณ์ (ค่าเช่าเครื่องล้างจาน)", "exp_dishwasher", "direct"),
+    row("สถานที่และอุปกรณ์ (ซ่อมแซมร้าน)", "exp_repair", "direct"),
+    row("สถานที่และอุปกรณ์ (น้ำ ไฟฟ้า)", "exp_utility", "direct"),
+    row("สถานที่และอุปกรณ์ (อินเตอร์เน็ตและโทรศัพท์)", "exp_internet", "direct"),
+    row("ค่าใช้จ่ายในการขาย (บริการเดลิเวอรี)", "exp_delivery", "direct"),
+    row("ค่าใช้จ่ายในการขาย (ค่าธรรมเนียมบัตรเครดิต)", "exp_cc_fee", "direct"),
+    row("ค่าใช้จ่ายในการขาย (วัสดุสิ้นเปลือง)", "exp_supplies", "direct"),
+    row("ค่าใช้จ่ายในการขาย (แก๊ส)", "exp_gas", "direct"),
+    row("ค่าใช้จ่ายในการขาย (Waste)", "exp_waste", "direct"),
+    row("ค่าใช้จ่ายในการขาย (ค่าบริการกำจัดแมลง)", "exp_pest", "direct"),
+    row("ค่าใช้จ่ายในการขาย (ค่าใช้จ่ายการตลาด)", "exp_marketing", "direct"),
+    row("ค่าใช้จ่ายในการขาย (อุปกรณ์ห้องอาหาร)", "exp_equipment", "direct"),
+    row("ค่าใช้จ่ายในการขาย (ค่าธรรมเนียมอื่นๆ)", "exp_other_fees", "direct"),
+    row("ค่าขนส่ง (อาหาร)", "exp_transport_food", "direct"),
+    row("ค่าเดินทาง (พนักงาน)", "exp_transport_staff", "direct"),
+    row("ค่าใช้จ่ายในการขายอื่นๆ", "exp_other", "direct"),
+    row("ค่าใช้จ่ายเบ็ดเตล็ด (เงินสดย่อย/บริหาร)", "exp_admin_misc", "direct"),
+    row("ค่าเสื่อมราคา", "exp_depr", "direct"),
+    row("รวมค่าใช้จ่ายโดยตรง", "direct_expense", null, "tot"),
+    row("กำไร (ขาดทุน) ก่อนปันส่วนค่าใช้จ่าย", "profit_before", null, "key"),
+    row("EBITDA ก่อนปันส่วน", "ebitda_before_hq", null, "tot"),
+    sec("ค่าใช้จ่ายปันส่วนจากส่วนกลาง (CK) ตามสัดส่วนยอดขาย", "hq"),
+    row("ค่าใช้จ่ายเกี่ยวกับพนักงาน", "hq_salary", "hq"),
+    row("ค่าขนส่งและค่าใช้จ่ายในการขาย", "hq_transport", "hq"),
+    row("ค่าใช้จ่ายสถานที่ (ค่าเช่า)", "hq_rent", "hq"),
+    row("ค่าใช้จ่ายสถานที่ (น้ำ ไฟฟ้า แก๊ส)", "hq_utility", "hq"),
+    row("ปรับปรุงซ่อมแซมครัวกลาง", "hq_kitchen", "hq"),
+    row("ค่าใช้จ่ายในการบริหาร", "hq_admin", "hq"),
+    row("ค่าเสื่อมราคา", "hq_depr", "hq"),
+    row("รวมค่าใช้จ่ายปันส่วน", "hq_alloc", null, "tot"),
+    row("ดอกเบี้ยจ่าย", "interest"),
+    row("กำไร (ขาดทุน) สุทธิหลังปันส่วน (Net Profit)", "net_profit", null, "key"),
+    row("EBITDA หลังปันส่วน", "ebitda", null, "tot"),
+  ];
+  // Keys that come from imported lines (drill-down available); revenue/COGS come from POS and stock documents.
+  const LINE_KEY = key => key === "rev_other" || key === "interest" || (key.startsWith("exp_") && key !== "exp_supplies")
+    || (key.startsWith("hq_") && key !== "hq_alloc");
+
+  const state = {
+    tab: "overview", years: {}, loading: new Set(), year: null, months: new Set(), branches: new Set(), order: [],
+    plView: "branch", pct: true, closed: new Set(), open: new Set(), sssA: null, sssB: null, sssMode: "month",
+  };
+  let drillContext = null;
+
+  // ---------- formatting ----------
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  function money(value) {
+    const n = Math.round(value || 0);
+    const text = Math.abs(n).toLocaleString("en-US");
+    return n < 0 ? `(${text})` : text;
+  }
+  function fmt(value) {
+    const a = Math.abs(value || 0);
+    const text = a >= 1e6 ? `${(a / 1e6).toFixed(2)}M` : a >= 1e3 ? `${(a / 1e3).toFixed(1)}K` : String(Math.round(a));
+    return value < 0 && text !== "0" ? `(${text})` : text;
+  }
+  const ratio = (value, base) => base ? value / base * 100 : null;
+  const pctText = p => p == null || !isFinite(p) ? "–" : `${p < 0 ? "−" : ""}${Math.abs(p).toFixed(1)}%`;
+  const pct = (value, base) => pctText(ratio(value, base));
+  const yoy = (a, b) => b ? (a - b) / Math.abs(b) * 100 : null;
+  const signed = p => p == null ? "–" : `${p >= 0 ? "+" : "−"}${Math.abs(p).toFixed(1)}%`;
+  const badge = p => p == null ? "" : `<span class="badge ${p > 0.05 ? "up" : p < -0.05 ? "down" : "flat"}">${p > 0.05 ? "▲" : p < -0.05 ? "▼" : "■"} ${esc(signed(p))}</span>`;
+  const numTd = (v, extra = "") => `<td class="${v < 0 ? "neg" : ""} ${extra}">${money(v)}</td>`;
+  const pctTd = p => `<td class="${p < 0 ? "neg" : ""}">${pctText(p)}</td>`;
+  const monthLabel = m => MONTH_TH[MONTHS.indexOf(m)];
+  function periodText(months) {
+    if (!months.length) return "ยังไม่ได้เลือกเดือน";
+    if (months.length === 12) return "ทั้งปี";
+    const idx = months.map(m => MONTHS.indexOf(m));
+    const contiguous = idx.every((v, i) => !i || v === idx[i - 1] + 1);
+    return contiguous && months.length > 2 ? `${monthLabel(months[0])}–${monthLabel(months.at(-1))}` : months.map(monthLabel).join(", ");
+  }
+  function cell(tag, text, cls = "") {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  }
+  // Text nodes with each "(...)" part in an unbreakable span (see .paren).
+  function labelNodes(text) {
+    return text.split(/(\([^()]*\))/).filter(Boolean)
+      .map(part => part.startsWith("(") ? cell("span", part, "paren") : document.createTextNode(part));
+  }
+  function setStatus(text, kind = "info") {
+    const el = $("status");
+    el.textContent = text;
+    el.className = text ? `status ${kind}` : "status";
+  }
+
+  // ---------- data helpers ----------
+  const D = () => state.years[state.year];
+  // Branch display order comes from the API (branch_order); object key order is not relied on.
+  const brKeys = d => (d.branch_order || Object.keys(d.branches)).filter(k => d.branches[k]);
+  const color = k => PALETTE[Math.max(state.order.indexOf(k), 0) % PALETTE.length];
+  const nameOf = k => { for (const d of Object.values(state.years)) if (d.branches[k]) return d.branches[k].name_en; return k; };
+  const rev = (d, k, m) => d?.branches[k]?.months[m]?.revenue || 0;
+  // POS sales only: rev_other (staff deductions) must not make a month count as trading.
+  const sales = (d, k, m) => { const v = d?.branches[k]?.months[m]; return v ? (v.revenue || 0) - (v.rev_other || 0) : 0; };
+  const salesMonths = (d, keys) => MONTHS.filter(m => keys.some(k => sales(d, k, m) > 0));
+  const yearHasRev = d => salesMonths(d, brKeys(d)).length > 0;
+  const dataYears = () => Object.values(state.years).filter(yearHasRev).map(d => d.year).sort((a, b) => b - a);
+  const selMonths = () => MONTHS.filter(m => state.months.has(m));
+  const selBranches = () => brKeys(D()).filter(k => state.branches.has(k));
+  const selAllYears = () => state.order.filter(k => state.branches.has(k));
+
+  function agg(d, keys, months) {
+    const s = {};
+    for (const k of keys) {
+      const b = d.branches[k];
+      if (!b) continue;
+      for (const m of months) for (const [x, n] of Object.entries(b.months[m] || {})) s[x] = (s[x] || 0) + n;
+    }
+    const v = k => s[k] || 0;
+    s.hq_alloc = HQ_KEYS.reduce((t, k) => t + v(k), 0);
+    s.ebitda_before_hq = v("profit_before") + v("exp_depr");
+    s.food_rev = v("rev_food") + v("rev_drink") + v("rev_dessert");
+    s.labor = v("exp_salary") + v("exp_staff_food");
+    // Recipe food cost is compared only when every selected month/branch with food revenue has one.
+    s.recipe_full = v("food_cost_recipe_base") > 0 && Math.abs(v("food_cost_recipe_base") - s.food_rev) < 1;
+    if (!v("food_cost_recipe_base")) s.food_cost_recipe = null;
+    s.cogs_vs_recipe = s.recipe_full ? v("cogs") - v("food_cost_recipe") : null;
+    return s;
+  }
+
+  // ---------- SVG charts (no external library) ----------
+  const PAD = { l: 58, r: 14, t: 14, b: 34 };
+  const r1 = n => Math.round(n * 10) / 10;
+  function niceScale(lo, hi) {
+    if (lo === hi) hi = lo + 1;
+    const raw = (hi - lo) / 4, p = 10 ** Math.floor(Math.log10(raw)), f = raw / p;
+    const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+    const a = Math.floor(lo / step) * step, b = Math.ceil(hi / step) * step;
+    const ticks = [];
+    for (let t = a; t <= b + step / 2; t += step) ticks.push(Math.abs(t) < step / 1e6 ? 0 : t);
+    return { lo: a, hi: b, ticks };
+  }
+  const svg = (w, h, label, body) => `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}">${body}</svg>`;
+  const legend = items => `<div class="legend">${items.map(i => `<span><i style="background:${i.color}"></i>${esc(i.label)}${i.extra ? ` <b>${esc(i.extra)}</b>` : ""}</span>`).join("")}</div>`;
+  const short = s => s.length > 11 ? `${s.slice(0, 10)}…` : s;
+  function yAxis(sc, y, w, f) {
+    return sc.ticks.map(t => `<line x1="${PAD.l}" x2="${w - PAD.r}" y1="${r1(y(t))}" y2="${r1(y(t))}" class="${t === 0 ? "zero" : "grid"}"/>`
+      + `<text x="${PAD.l - 8}" y="${r1(y(t)) + 4}" text-anchor="end" class="ax">${esc(f(t))}</text>`).join("");
+  }
+  function lineChart(labels, series, label) {
+    const w = 900, h = 290, iw = w - PAD.l - PAD.r - 20, ih = h - PAD.t - PAD.b;
+    const all = series.flatMap(s => s.values);
+    const sc = niceScale(Math.min(0, ...all), Math.max(0, ...all));
+    const x = i => PAD.l + 10 + (labels.length < 2 ? iw / 2 : i * iw / (labels.length - 1));
+    const y = v => PAD.t + (sc.hi - v) / (sc.hi - sc.lo) * ih;
+    let body = yAxis(sc, y, w, fmt);
+    body += labels.map((l, i) => `<text x="${r1(x(i))}" y="${h - 10}" text-anchor="middle" class="ax">${esc(l)}</text>`).join("");
+    body += series.map(s => `<g><polyline fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linejoin="round" points="${s.values.map((v, i) => `${r1(x(i))},${r1(y(v))}`).join(" ")}"/>`
+      + s.values.map((v, i) => `<circle cx="${r1(x(i))}" cy="${r1(y(v))}" r="3.5" fill="white" stroke="${s.color}" stroke-width="2"><title>${esc(`${s.label} · ${labels[i]}: ${money(v)}`)}</title></circle>`).join("") + "</g>").join("");
+    return svg(w, h, label, body) + legend(series);
+  }
+  function barChart(cats, series, label, opts = {}) {
+    const f = opts.fmt || fmt, tip = opts.tip || money;
+    const w = 640, h = 280, iw = w - PAD.l - PAD.r, ih = h - PAD.t - PAD.b;
+    const all = series.flatMap(s => s.values.filter(v => v != null));
+    const sc = niceScale(Math.min(0, ...all), Math.max(0, ...all));
+    const y = v => PAD.t + (sc.hi - v) / (sc.hi - sc.lo) * ih;
+    const gw = iw / Math.max(cats.length, 1), bw = Math.min(34, gw * .72 / series.length);
+    let body = yAxis(sc, y, w, f);
+    cats.forEach((c, i) => {
+      const gx = PAD.l + i * gw + (gw - bw * series.length) / 2;
+      series.forEach((s, j) => {
+        const v = s.values[i];
+        if (v == null) return;
+        const y0 = y(0), yv = y(v), fill = v < 0 && s.negColor ? s.negColor : s.color;
+        body += `<rect x="${r1(gx + j * bw)}" y="${r1(Math.min(y0, yv))}" width="${r1(Math.max(bw - 2, 2))}" height="${r1(Math.max(Math.abs(yv - y0), .8))}" rx="2" fill="${fill}"><title>${esc(`${s.label} · ${c}: ${tip(v)}`)}</title></rect>`;
+      });
+      body += `<text x="${r1(PAD.l + i * gw + gw / 2)}" y="${h - 12}" text-anchor="middle" class="ax">${esc(short(c))}</text>`;
+    });
+    body += `<line x1="${PAD.l}" x2="${w - PAD.r}" y1="${r1(y(0))}" y2="${r1(y(0))}" class="zero"/>`;
+    return svg(w, h, label, body) + (series.length > 1 || opts.legend ? legend(series) : "");
+  }
+  function hbarChart(items, label, f) {
+    const w = 640, rowH = 30, lw = 112, rw = 70, h = items.length * rowH + 16;
+    const vals = items.map(i => i.value).filter(v => v != null);
+    let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+    if (lo === hi) hi = lo + 1;
+    const x = v => lw + (v - lo) / (hi - lo) * (w - lw - rw);
+    let body = `<line x1="${r1(x(0))}" x2="${r1(x(0))}" y1="4" y2="${h - 6}" class="zero"/>`;
+    items.forEach((it, i) => {
+      const yy = 8 + i * rowH;
+      body += `<text x="${lw - 10}" y="${yy + 15}" text-anchor="end" class="ax">${esc(short(it.label))}</text>`;
+      if (it.value == null) {
+        body += `<text x="${r1(x(0)) + 6}" y="${yy + 15}" class="ax">ไม่มีรายได้</text>`;
+        return;
+      }
+      const a = x(Math.min(0, it.value)), b = x(Math.max(0, it.value));
+      body += `<rect x="${r1(a)}" y="${yy + 3}" width="${r1(Math.max(b - a, 1))}" height="16" rx="3" fill="${it.color}"><title>${esc(`${it.label}: ${f(it.value)}`)}</title></rect>`
+        + `<text x="${r1(b) + 6}" y="${yy + 15}" class="val">${esc(f(it.value))}</text>`;
+    });
+    return svg(w, h, label, body);
+  }
+  function donut(items, label) {
+    const positive = items.filter(i => i.value > 0);
+    const total = positive.reduce((t, i) => t + i.value, 0);
+    if (!total) return `<div class="empty">ยังไม่มีรายได้ในช่วงที่เลือก</div>`;
+    const R = 70, SW = 30, L = 2 * Math.PI * R;
+    let offset = 0, body = "";
+    for (const i of positive) {
+      const len = i.value / total * L;
+      body += `<circle cx="100" cy="100" r="${R}" fill="none" stroke="${i.color}" stroke-width="${SW}" stroke-dasharray="${r1(len)} ${r1(L - len)}" stroke-dashoffset="${r1(-offset)}" transform="rotate(-90 100 100)"><title>${esc(`${i.label}: ${money(i.value)} (${pct(i.value, total)})`)}</title></circle>`;
+      offset += len;
+    }
+    body += `<text x="100" y="96" text-anchor="middle" class="ax">รายได้รวม</text><text x="100" y="116" text-anchor="middle" class="val" style="font-size:16px">${esc(fmt(total))}</text>`;
+    return `<div class="donut">${svg(200, 200, label, body)}${legend(items.map(i => ({ ...i, extra: `${fmt(i.value)} · ${pct(i.value, total)}` })))}</div>`;
+  }
+  function kpis(id, items) {
+    $(id).innerHTML = items.map(i => `<div class="kc" style="--c:${i.c}"><div class="kl">${esc(i.label)}</div>`
+      + `<div class="kv ${i.neg ? "neg" : ""}">${esc(i.value)}</div><div class="ks">${i.badge || ""}${esc(i.sub || "")}</div></div>`).join("");
+  }
+
+  // ---------- controls ----------
+  function chipBtn(text, pressed, onclick, cls = "") {
+    const b = cell("button", text, `chip ${cls}`);
+    b.type = "button";
+    b.setAttribute("aria-pressed", pressed);
+    b.onclick = onclick;
+    return b;
+  }
+  function renderControls() {
+    const d = D();
+    const years = [...new Set([...yearList(), ...Object.keys(state.years).map(Number), ...state.loading])].sort((a, b) => b - a);
+    $("years").replaceChildren(...years.map(y => {
+      if (state.loading.has(y) && !state.years[y]) {
+        const b = chipBtn(`FY ${y + 543}`, false, null, "ychip loading");
+        b.disabled = true;
+        b.title = "กำลังโหลด…";
+        return b;
+      }
+      if (!state.years[y]) {
+        const b = chipBtn(`FY ${y + 543}`, false, () => loadYear(y), "ychip lazy");
+        b.title = `ปี ค.ศ. ${y} · คลิกเพื่อโหลด`;
+        return b;
+      }
+      const has = yearHasRev(state.years[y]);
+      const b = chipBtn(`FY ${y + 543}`, y === state.year, () => selectYear(y), "ychip" + (has ? "" : " empty"));
+      b.title = has ? `ปี ค.ศ. ${y}` : `ปี ค.ศ. ${y} · ยังไม่มียอดขาย`;
+      return b;
+    }));
+    const generated = d.generated_at ? new Date(d.generated_at) : null;
+    $("gen-at").textContent = generated ? `ข้อมูล ณ ${generated.toLocaleString("th-TH", { dateStyle: "short", timeStyle: "short" })}` : "";
+    $("months").replaceChildren(...MONTHS.map((m, i) => {
+      const sources = d.available[m];
+      const b = chipBtn(MONTH_TH[i], state.months.has(m), () => {
+        state.months.has(m) ? state.months.delete(m) : state.months.add(m);
+        render();
+      }, "mchip" + (sources.length ? "" : " empty"));
+      b.title = sources.length ? "มีข้อมูล: " + sources.map(s => (SOURCES.find(x => x[0] === s) || [s, s])[1]).join(", ") : "ยังไม่มีข้อมูล";
+      return b;
+    }));
+    $("branches").replaceChildren(...brKeys(d).map(k => {
+      const b = chipBtn("", state.branches.has(k), () => {
+        if (!state.branches.has(k)) state.branches.add(k);
+        else if (selBranches().length > 1) state.branches.delete(k);
+        render();
+      });
+      const dot = cell("span", "", "dot");
+      dot.style.background = color(k);
+      b.append(dot, document.createTextNode(d.branches[k].name_en));
+      b.title = d.branches[k].name_th || d.branches[k].name_en;
+      return b;
+    }));
+    const periodTabs = state.tab === "overview" || state.tab === "pl";
+    $("row-year").hidden = !periodTabs;
+    $("row-month").hidden = !periodTabs;
+    document.querySelectorAll("[data-tab]").forEach(t => t.setAttribute("aria-selected", t.dataset.tab === state.tab));
+    document.querySelectorAll(".pane").forEach(p => { p.hidden = p.id !== `tab-${state.tab}`; });
+    document.querySelectorAll("[data-plview]").forEach(b => b.setAttribute("aria-pressed", b.dataset.plview === state.plView));
+    document.querySelectorAll("[data-sss]").forEach(b => b.setAttribute("aria-pressed", b.dataset.sss === state.sssMode));
+    $("hdr-sub").textContent = periodTabs
+      ? `ปีงบประมาณ FY ${d.year_be} (${d.year}) · ${periodText(selMonths())} · ${selBranches().length} สาขา`
+      : `เปรียบเทียบข้อมูลหลายปี · ${selAllYears().length} สาขาที่เลือก`;
+  }
+
+  function selectYear(y) {
+    state.year = y;
+    const d = D();
+    const avail = salesMonths(d, brKeys(d));
+    state.months = new Set(avail.length ? avail : MONTHS.filter(m => d.available[m].length));
+    if (!state.months.size) state.months = new Set(MONTHS);
+    if (!brKeys(d).some(k => state.branches.has(k))) brKeys(d).forEach(k => state.branches.add(k));
+    $("drill").hidden = true;
+    render();
+  }
+
+  function render() {
+    if (!D()) return;
+    renderControls();
+    if (state.tab === "overview") renderOverview();
+    else if (state.tab === "pl") renderPL();
+    else if (state.tab === "sss") renderSSS();
+    else renderExec();
+  }
+
+  // ---------- Overview ----------
+  function renderOverview() {
+    const d = D(), keys = selBranches(), months = selMonths();
+    const t = agg(d, keys, months);
+    const active = keys.filter(k => months.some(m => sales(d, k, m) > 0)).length;
+    kpis("ov-kpis", [
+      { label: "รายได้รวม (Revenue)", value: fmt(t.revenue), sub: `${periodText(months)} · ${money(t.revenue)} บาท`, c: "#d65a32" },
+      { label: "กำไรขั้นต้น (Gross Profit)", value: fmt(t.gross_profit), sub: `GP margin ${pct(t.gross_profit, t.revenue)}`, c: C.gp, neg: t.gross_profit < 0 },
+      { label: "กำไรสุทธิ (Net Profit)", value: fmt(t.net_profit), neg: t.net_profit < 0, c: C.np,
+        badge: `<span class="badge ${t.net_profit >= 0 ? "up" : "down"}">${t.net_profit >= 0 ? "▲ กำไร" : "▼ ขาดทุน"}</span>`,
+        sub: `NP margin ${pct(t.net_profit, t.revenue)}` },
+      { label: "EBITDA", value: fmt(t.ebitda), sub: `EBITDA margin ${pct(t.ebitda, t.revenue)}`, c: C.ebitda, neg: t.ebitda < 0 },
+      { label: "สาขาที่มียอดขาย (Active)", value: String(active), sub: `จาก ${keys.length} สาขาที่เลือก`, c: C.purple },
+    ]);
+    const charts = ["ch-line", "ch-gpnp", "ch-npm", "ch-mix", "ch-ebitda"];
+    if (!months.length) {
+      charts.forEach(id => { $(id).innerHTML = `<div class="empty">เลือกเดือนอย่างน้อย 1 เดือน</div>`; });
+      $("ov-table").replaceChildren();
+      return;
+    }
+    const per = keys.map(k => ({ k, label: d.branches[k].name_en, color: color(k), v: agg(d, [k], months) }));
+    $("ch-line").innerHTML = lineChart(months.map(monthLabel),
+      per.map(p => ({ label: p.label, color: p.color, values: months.map(m => rev(d, p.k, m)) })), "รายได้รายเดือนแยกสาขา");
+    $("ch-gpnp").innerHTML = barChart(per.map(p => p.label), [
+      { label: "กำไรขั้นต้น", color: C.gp, values: per.map(p => p.v.gross_profit) },
+      { label: "กำไรสุทธิ", color: C.np, negColor: C.neg, values: per.map(p => p.v.net_profit) },
+    ], "กำไรขั้นต้นเทียบกำไรสุทธิแยกสาขา");
+    $("ch-npm").innerHTML = hbarChart(per.map(p => {
+      const m = ratio(p.v.net_profit, p.v.revenue);
+      return { label: p.label, value: m, color: m < 0 ? C.neg : C.gp };
+    }), "อัตรากำไรสุทธิแยกสาขา", pctText);
+    $("ch-mix").innerHTML = donut([["อาหาร", "rev_food", "#d65a32"], ["เครื่องดื่ม", "rev_drink", "#2f7ebc"], ["ขนมหวาน", "rev_dessert", "#d6457a"],
+      ["Service charge", "rev_service", "#c99a1e"], ["รายได้อื่น", "rev_other", "#6b7a8f"]]
+      .map(([label, key, c]) => ({ label, value: t[key] || 0, color: c })), "สัดส่วนรายได้ตามประเภท");
+    $("ch-ebitda").innerHTML = barChart(per.map(p => p.label),
+      [{ label: "EBITDA", color: C.ebitda, negColor: C.neg, values: per.map(p => p.v.ebitda) }], "EBITDA แยกสาขา");
+
+    const ranked = [...per].sort((a, b) => b.v.revenue - a.v.revenue);
+    const maxShare = Math.max(...ranked.map(p => ratio(p.v.revenue, t.revenue) || 0), 1);
+    $("ov-table").innerHTML = `<thead><tr><th>#</th><th>สาขา</th><th>รายได้</th><th>กำไรขั้นต้น</th><th>GP%</th><th>กำไรสุทธิ</th><th>NP%</th><th>EBITDA</th><th>สัดส่วนรายได้</th></tr></thead><tbody>`
+      + ranked.map((p, i) => {
+        const share = ratio(p.v.revenue, t.revenue) || 0;
+        return `<tr><td><span class="rk ${i < 3 && p.v.revenue > 0 ? `r${i + 1}` : ""}">${i + 1}</span></td>`
+          + `<td style="text-align:left"><span class="bdot" style="background:${p.color}"></span>${esc(p.label)}</td>`
+          + numTd(p.v.revenue) + numTd(p.v.gross_profit) + pctTd(ratio(p.v.gross_profit, p.v.revenue))
+          + numTd(p.v.net_profit) + pctTd(ratio(p.v.net_profit, p.v.revenue)) + numTd(p.v.ebitda)
+          + `<td><span class="share"><i style="width:${r1(share / maxShare * 90)}px"></i>${pctText(share)}</span></td></tr>`;
+      }).join("")
+      + `<tr class="total"><td></td><td style="text-align:left">รวม (TOTAL)</td>${numTd(t.revenue)}${numTd(t.gross_profit)}${pctTd(ratio(t.gross_profit, t.revenue))}`
+      + `${numTd(t.net_profit)}${pctTd(ratio(t.net_profit, t.revenue))}${numTd(t.ebitda)}<td>${t.revenue ? "100.0%" : "–"}</td></tr></tbody>`;
+  }
+
+  // ---------- P&L ----------
+  function plColumns() {
+    const d = D(), keys = selBranches(), months = selMonths();
+    if (state.plView === "branch") {
+      const cols = keys.map(k => ({ label: d.branches[k].name_en, branches: [k], months }));
+      if (cols.length > 1) cols.push({ label: "รวม (Total)", branches: keys, months, total: true });
+      return cols;
+    }
+    const cols = months.map(m => ({ label: monthLabel(m), branches: keys, months: [m] }));
+    if (cols.length === 2) cols.push({ label: `ผลต่าง ${cols[1].label} − ${cols[0].label}`, variance: true });
+    else if (cols.length > 1) cols.push({ label: "รวม (Total)", branches: keys, months, total: true });
+    return cols;
+  }
+  const baseFor = (key, v) => key === "food_cost_recipe" ? v.food_cost_recipe_base
+    : key.startsWith("cogs") ? v.food_rev : v.revenue;
+  function alertFor(key, v) {
+    if (!v.revenue) return "";
+    if ((key === "cogs" || key === "cogs_vs_recipe") && v.food_rev && v.recipe_full) {
+      const actual = ratio(v.cogs, v.food_rev), recipe = ratio(v.food_cost_recipe, v.food_rev);
+      if (actual > recipe + ALERTS.cogsGap)
+        return `ต้นทุนขาย ${pctText(actual)} สูงกว่า Food Cost ตามสูตร ${pctText(recipe)} เกิน ${ALERTS.cogsGap}% (ต่าง ${pctText(actual - recipe)})`;
+    } else if (key === "cogs" && v.food_rev && ratio(v.cogs, v.food_rev) >= ALERTS.cogs)
+      return `ต้นทุนขาย ${pct(v.cogs, v.food_rev)} ของรายได้อาหาร/เครื่องดื่ม/ขนม (ยังไม่มี Food Cost ตามสูตรครบ ใช้เกณฑ์ ≥ ${ALERTS.cogs}%)`;
+    if (key === "gross_profit" && ratio(v.gross_profit, v.revenue) < ALERTS.gp)
+      return `GP ${pct(v.gross_profit, v.revenue)} ต่ำกว่าเกณฑ์ ${ALERTS.gp}%`;
+    if (key === "exp_salary" && ratio(v.labor, v.revenue) > ALERTS.labor)
+      return `ค่าแรง (เงินเดือน + อาหารพนักงาน) ${pct(v.labor, v.revenue)} ของรายได้ (เกณฑ์ > ${ALERTS.labor}%)`;
+    if (key === "exp_rent" && ratio(v.exp_rent, v.revenue) > ALERTS.rent)
+      return `ค่าเช่า ${pct(v.exp_rent, v.revenue)} ของรายได้ (เกณฑ์ > ${ALERTS.rent}%)`;
+    return "";
+  }
+  function rowHidden(r) {
+    return (r.sec && state.closed.has(r.sec) && r.t !== "sec") || (r.t === "sub2" && !state.open.has(r.grp));
+  }
+  function renderPL() {
+    const d = D(), months = selMonths(), keys = selBranches();
+    const scope = state.plView === "branch" ? `แยก ${keys.length} สาขา` : keys.length === brKeys(d).length ? "ทุกสาขารวมกัน" : keys.map(nameOf).join(", ");
+    $("pl-title").textContent = `P&L FY ${d.year_be} (${d.year}) · ${scope} · ${periodText(months)}`;
+    renderAvailable();
+    renderIssues();
+    const table = $("pl");
+    if (!months.length) {
+      table.innerHTML = `<tbody><tr><td class="empty">เลือกเดือนอย่างน้อย 1 เดือน</td></tr></tbody>`;
+      return;
+    }
+    const cols = plColumns();
+    const vals = cols.map(c => c.variance ? null : agg(d, c.branches, c.months));
+    const head = document.createElement("thead");
+    const hr = document.createElement("tr");
+    hr.append(cell("th", "รายการ"));
+    cols.forEach((c, i) => {
+      const th = cell("th", c.label, "colh" + (i % 2 ? " alt" : ""));
+      th.colSpan = c.variance || state.pct ? 2 : 1;
+      hr.append(th);
+    });
+    head.append(hr);
+    const body = document.createElement("tbody");
+    for (const r of ROWS) {
+      if (rowHidden(r)) continue;
+      const tr = document.createElement("tr");
+      tr.className = r.t + (r.ded ? " ded" : "");
+      const first = document.createElement("td");
+      if (r.t === "sec" || r.t === "grp") {
+        const set = r.t === "sec" ? state.closed : state.open;
+        const id = r.t === "sec" ? r.id : r.grp;
+        const expanded = r.t === "sec" ? !set.has(id) : set.has(id);
+        const toggle = cell("button", `${expanded ? "▾" : "▸"} `, "toggle");
+        toggle.append(...labelNodes(r.label));
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", expanded);
+        toggle.onclick = () => { set.has(id) ? set.delete(id) : set.add(id); render(); };
+        first.append(toggle);
+      } else first.append(...labelNodes(r.label));
+      tr.append(first);
+      if (r.t === "sec") {
+        cols.forEach(c => { const td = cell("td", ""); td.colSpan = c.variance || state.pct ? 2 : 1; tr.append(td); });
+        body.append(tr);
+        continue;
+      }
+      cols.forEach((c, i) => {
+        const alt = i % 2 ? " alt" : "";
+        if (c.variance) {
+          const a = vals[0][r.key] || 0, b = vals[1][r.key] || 0, delta = b - a;
+          tr.append(cell("td", money(delta), "amt" + alt + (delta < 0 ? " neg" : "")),
+            cell("td", a ? pctText(delta / Math.abs(a) * 100) : "–", "pct" + alt));
+          return;
+        }
+        const v = vals[i];
+        if (v[r.key] === null) {
+          tr.append(cell("td", "–", "amt" + alt));
+          if (state.pct) tr.append(cell("td", "–", "pct" + alt));
+          return;
+        }
+        const x = v[r.key] || 0, warn = alertFor(r.key, v);
+        const td = cell("td", money(x), "amt" + alt + (x < 0 ? " neg" : "") + (warn ? " al" : ""));
+        if (warn) td.title = warn;
+        if (!c.total && c.branches.length === 1 && c.months.length === 1 && LINE_KEY(r.key)) {
+          td.classList.add("click");
+          td.title = (warn ? warn + "\n" : "") + "คลิกเพื่อดูรายการต้นทาง";
+          td.onclick = () => drill(c.branches[0], c.months[0], r.key, r.label);
+        }
+        tr.append(td);
+        if (state.pct) {
+          const p = cell("td", r.key === "revenue" ? (v.revenue ? "100%" : "–") : pct(x, baseFor(r.key, v)), "pct" + alt + (warn ? " al" : ""));
+          if (warn) p.title = warn;
+          tr.append(p);
+        }
+      });
+      body.append(tr);
+    }
+    table.replaceChildren(head, body);
+    syncTopScroll();
+  }
+
+  function syncTopScroll() {
+    const top = $("pl-topscroll"), wrap = $("pl-wrap");
+    top.firstElementChild.style.width = `${wrap.scrollWidth}px`;
+    top.hidden = wrap.scrollWidth <= wrap.clientWidth + 1;
+    top.scrollLeft = wrap.scrollLeft;
+  }
+
+  // A source missing in one of the selected months is highlighted (those months are what the P&L shows).
+  function renderAvailable() {
+    const d = D();
+    const used = selMonths();
+    $("available").innerHTML = `<thead><tr><th>แหล่งข้อมูล</th>${MONTHS.map((m, i) => `<th style="text-align:center"${used.includes(m) ? ' class="sel"' : ""}>${MONTH_TH[i]}</th>`).join("")}</tr></thead><tbody>`
+      + SOURCES.map(([source, label]) => {
+        const missing = used.filter(m => !d.available[m].includes(source));
+        const cls = !missing.length ? "" : missing.length === used.length ? "none" : "missing";
+        const tip = !cls ? "" : `ยังไม่มีข้อมูลในเดือนที่เลือก: ${missing.map(monthLabel).join(", ")}`;
+        return `<tr><td class="src ${cls}" title="${esc(tip)}">${cls ? "⚠ " : ""}${esc(label)}</td>${MONTHS.map(m => d.available[m].includes(source)
+          ? `<td class="yes">✓</td>` : `<td class="no ${missing.includes(m) ? "gap" : ""}">–</td>`).join("")}</tr>`;
+      }).join("") + "</tbody>";
+  }
+  function simpleTable(table, headers, rows) {
+    const thead = document.createElement("thead");
+    const head = document.createElement("tr");
+    head.append(...headers.map(h => cell("th", h)));
+    thead.append(head);
+    const body = document.createElement("tbody");
+    body.append(...rows.map(values => {
+      const tr = document.createElement("tr");
+      tr.append(...values.map(v => typeof v === "number" ? cell("td", money(v), v < 0 ? "neg" : "") : cell("td", v ?? "")));
+      return tr;
+    }));
+    table.replaceChildren(thead, body);
+  }
+  function renderIssues() {
+    const d = D();
+    $("warnings").replaceChildren(...(d.warnings.length ? d.warnings : ["ไม่มีคำเตือน"]).map(w => cell("li", w)));
+    $("pending-box").hidden = !d.pending_review.length;
+    simpleTable($("pending"), ["แหล่ง", "หมวด", "ลงบรรทัด", "หมายเหตุ", "จำนวนเงิน"],
+      d.pending_review.map(p => [p.source, p.cost_group, p.account, p.note, p.amount]));
+    simpleTable($("excluded"), ["แหล่ง", "หมวด", "เหตุผล", "จำนวนเงิน (ทั้งปี)"],
+      d.excluded.map(e => [e.source, e.cost_group, e.reason, e.amount]));
+    $("unmapped-box").hidden = !d.unmapped.length;
+    simpleTable($("unmapped"), ["แหล่ง", "หมวด", "ลงบรรทัด", "จำนวนเงิน"],
+      d.unmapped.map(u => [u.source, u.cost_group, u.account, u.amount]));
+  }
+
+  async function getJson(url) {
+    const response = await fetch(url, { credentials: "same-origin" });
+    if (response.status === 401) {
+      window.top.location.href = "/login";
+      throw new Error("กรุณาเข้าสู่ระบบอีกครั้ง");
+    }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(`${response.status}: ${body.detail || response.statusText}`);
+    return body;
+  }
+
+  async function drill(branch, month, key, label) {
+    const d = D(), info = d.branches[branch];
+    const isHq = !!key && key.startsWith("hq_");
+    drillContext = { branch, month, key, label };
+    const panel = $("drill");
+    panel.hidden = false;
+    $("drill-title").textContent = key
+      ? `${label} · ${info.name_en} · ${monthLabel(month)} ${d.year_be}`
+      : `ทุกรายการต้นทาง · ${info.name_en} · ${monthLabel(month)} ${d.year_be}`;
+    $("drill-note").textContent = isHq
+      ? "รายการของครัวกลาง (CK) ทั้งก้อนก่อนปันส่วน · สาขานี้รับส่วนแบ่งตามสัดส่วนยอดขายของเดือน"
+      : key === "exp_salary" && month === "Feb" ? "โบนัสของปีลงในเดือน ก.พ." : "";
+    simpleTable($("drill-table"), ["กำลังโหลด…"], []);
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    try {
+      const params = new URLSearchParams({ year: d.year, month: MONTHS.indexOf(month) + 1, branch_key: isHq ? "1" : info.branchkey });
+      const lines = await getJson(`/api/v1/pnl-report/lines?${params}`);
+      const shown = key ? lines.filter(l => l.account === key) : lines;
+      const rows = shown.map(l => [l.source, l.cost_group, l.item, l.account || "ไม่นับ",
+        l.excluded_reason || l.pending_review || (l.mapped ? "" : "หมวดยังไม่จับคู่"), l.amount]);
+      if (shown.length) rows.push(["รวม", "", "", "", "", shown.reduce((t, l) => t + l.amount, 0)]);
+      simpleTable($("drill-table"), ["แหล่ง", "หมวด", "รายการ", "ลงบรรทัด", "หมายเหตุ", "จำนวนเงิน"],
+        rows.length ? rows : [["ไม่มีรายการ", "", "", "", "", ""]]);
+    } catch (error) {
+      simpleTable($("drill-table"), ["โหลดรายการไม่สำเร็จ"], [[error.message]]);
+    }
+  }
+
+  function downloadCsv() {
+    const d = D();
+    if (!d || !selMonths().length) return;
+    const cols = plColumns();
+    const vals = cols.map(c => c.variance ? null : agg(d, c.branches, c.months));
+    const quote = v => `"${String(v).replace(/"/g, '""')}"`;
+    const num = n => (Math.round((n || 0) * 100) / 100).toFixed(2);
+    const lines = [["รายการ", "key", ...cols.map(c => c.label)].map(quote).join(",")];
+    for (const r of ROWS) {
+      if (r.t === "sec") { lines.push(quote(r.label)); continue; }
+      lines.push([quote(r.label), quote(r.key), ...cols.map((c, i) => c.variance
+        ? num((vals[1][r.key] || 0) - (vals[0][r.key] || 0)) : num(vals[i][r.key]))].join(","));
+    }
+    const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `pnl-${d.year}-${state.plView}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  // ---------- Same Store Sales ----------
+  function sssCells(dA, dB, keys) {
+    const ex = (d, k, m) => (SSS_EXCLUDE[d.year_be]?.[nameOf(k)] || []).includes(m);
+    const cells = [], excluded = [];
+    for (const k of keys) for (const m of MONTHS) {
+      const a = sales(dA, k, m), b = sales(dB, k, m);
+      if (!(a > 0 && b > 0)) continue;
+      (ex(dA, k, m) || ex(dB, k, m) ? excluded : cells).push({ k, m, a, b });
+    }
+    const sumA = cells.reduce((t, c) => t + c.a, 0), sumB = cells.reduce((t, c) => t + c.b, 0);
+    return { cells, excluded, sumA, sumB, growth: yoy(sumA, sumB), stores: new Set(cells.map(c => c.k)).size };
+  }
+  function fillYearSelect(select, years, value) {
+    select.replaceChildren(...years.map(y => new Option(`FY ${y + 543}`, y)));
+    select.value = value;
+  }
+  function renderSSS() {
+    const ys = dataYears();
+    const enough = ys.length >= 2;
+    $("sss-body").hidden = !enough;
+    $("sss-ctrl").hidden = !enough;
+    $("sss-empty").hidden = enough;
+    if (!enough) {
+      $("sss-empty").textContent = `Same Store Sales ต้องมียอดขายอย่างน้อย 2 ปี · ตอนนี้มีข้อมูล ${ys.length ? ys.map(y => `FY ${y + 543}`).join(", ") : "ยังไม่มี"} `
+        + `(ระบบดึงย้อนหลังถึง FY ${Math.min(...Object.keys(state.years).map(Number)) + 543}) · เมื่อนำเข้ายอดขายปีก่อนแล้วหน้านี้จะคำนวณให้อัตโนมัติ`;
+      return;
+    }
+    if (!ys.includes(state.sssA)) state.sssA = ys[0];
+    if (!ys.includes(state.sssB) || state.sssB === state.sssA) state.sssB = ys.find(y => y !== state.sssA);
+    fillYearSelect($("sss-a"), ys, state.sssA);
+    fillYearSelect($("sss-b"), ys, state.sssB);
+    const dA = state.years[state.sssA], dB = state.years[state.sssB];
+    const keys = selAllYears();
+    const s = sssCells(dA, dB, keys);
+    kpis("sss-kpis", [
+      { label: "SSS Growth", value: signed(s.growth), neg: s.growth < 0, c: s.growth < 0 ? C.neg : C.gp, sub: `FY ${dA.year_be} เทียบ FY ${dB.year_be}` },
+      { label: `ยอดขาย FY ${dA.year_be} (เดือนที่เทียบได้)`, value: fmt(s.sumA), sub: `${money(s.sumA)} บาท`, c: "#d65a32" },
+      { label: `ยอดขาย FY ${dB.year_be} (เดือนที่เทียบได้)`, value: fmt(s.sumB), sub: `${money(s.sumB)} บาท`, c: "#6b7a8f" },
+      { label: "จำนวนสาขาที่เทียบได้", value: String(s.stores), sub: `จาก ${keys.length} สาขาที่เลือก`, c: C.purple },
+    ]);
+    const quarters = [0, 1, 2, 3].map(q => ({ label: `Q${q + 1} (${MONTH_TH[q * 3]}–${MONTH_TH[q * 3 + 2]})`, months: MONTHS.slice(q * 3, q * 3 + 3) }));
+    const periods = (state.sssMode === "quarter" ? quarters : MONTHS.map(m => ({ label: monthLabel(m), months: [m] })))
+      .map(p => {
+        const cs = s.cells.filter(c => p.months.includes(c.m));
+        const a = cs.reduce((t, c) => t + c.a, 0), b = cs.reduce((t, c) => t + c.b, 0);
+        return { ...p, a, b, n: new Set(cs.map(c => c.k)).size, growth: yoy(a, b) };
+      }).filter(p => p.n);
+    $("ch-sss").innerHTML = periods.length
+      ? barChart(periods.map(p => p.label), [{ label: "SSS Growth", color: C.gp, negColor: C.neg, values: periods.map(p => p.growth) }],
+        "อัตราการเติบโตของสาขาเดิม", { fmt: v => `${Math.round(v)}%`, tip: v => signed(v) })
+      : `<div class="empty">ไม่มีเดือนที่ทั้งสองปีมียอดขายในสาขาเดียวกัน</div>`;
+    $("sss-period").innerHTML = `<thead><tr><th>ช่วงเวลา</th><th>สาขา</th><th>FY ${dB.year_be}</th><th>FY ${dA.year_be}</th><th>ผลต่าง</th><th>Growth</th></tr></thead><tbody>`
+      + periods.map(p => `<tr><td>${esc(p.label)}</td><td>${p.n}</td>${numTd(p.b)}${numTd(p.a)}${numTd(p.a - p.b)}<td>${badge(p.growth)}</td></tr>`).join("")
+      + `<tr class="total"><td>รวม</td><td>${s.stores}</td>${numTd(s.sumB)}${numTd(s.sumA)}${numTd(s.sumA - s.sumB)}<td>${badge(s.growth)}</td></tr></tbody>`;
+    const perBranch = keys.map(k => {
+      const cs = s.cells.filter(c => c.k === k);
+      const a = cs.reduce((t, c) => t + c.a, 0), b = cs.reduce((t, c) => t + c.b, 0);
+      return { k, n: cs.length, a, b, growth: yoy(a, b) };
+    });
+    const compared = perBranch.filter(p => p.n).sort((x, y) => (y.growth ?? -1e9) - (x.growth ?? -1e9));
+    $("sss-branch").innerHTML = `<thead><tr><th>สาขา</th><th>จำนวนเดือน</th><th>FY ${dB.year_be}</th><th>FY ${dA.year_be}</th><th>Growth</th></tr></thead><tbody>`
+      + compared.map(p => `<tr><td><span class="bdot" style="background:${color(p.k)}"></span>${esc(nameOf(p.k))}</td><td>${p.n}</td>${numTd(p.b)}${numTd(p.a)}<td>${badge(p.growth)}</td></tr>`).join("")
+      + "</tbody>";
+    const notes = ["เทียบเฉพาะเดือนที่สาขานั้นมียอดขายทั้ง 2 ปี"];
+    if (s.excluded.length) notes.push(`ไม่นับช่วง Soft opening: ${[...new Set(s.excluded.map(c => c.k))].map(k =>
+      `${nameOf(k)} (${s.excluded.filter(c => c.k === k).map(c => monthLabel(c.m)).join(", ")})`).join(" · ")}`);
+    const skipped = perBranch.filter(p => !p.n).map(p => nameOf(p.k));
+    if (skipped.length) notes.push(`สาขาที่ไม่มีเดือนให้เทียบ: ${skipped.join(", ")}`);
+    $("sss-note").textContent = notes.join(" · ");
+  }
+
+  // ---------- Executive Summary ----------
+  function renderExec() {
+    const ys = dataYears(), keys = selAllYears();
+    if (!ys.length) {
+      $("ex-head").textContent = "ยังไม่มียอดขายในระบบ";
+      ["ex-kpis", "ex-insights", "ex-table"].forEach(id => { $(id).innerHTML = ""; });
+      return;
+    }
+    const A = state.years[ys[0]];
+    let B = ys[1] ? state.years[ys[1]] : null;
+    const monthsA = salesMonths(A, keys);
+    let months = B ? monthsA.filter(m => keys.some(k => sales(B, k, m) > 0)) : monthsA;
+    if (B && !months.length) { B = null; months = monthsA; }
+    const a = agg(A, keys, months), b = B ? agg(B, keys, months) : null;
+    const s = B ? sssCells(A, B, keys) : null;
+    $("ex-head").textContent = B
+      ? `FY ${A.year_be} เทียบ FY ${B.year_be} · ช่วงเดือนเดียวกัน: ${periodText(months)} · ${keys.length} สาขาที่เลือก`
+      : `FY ${A.year_be} · ${periodText(months)} · ยังไม่มีข้อมูลปีก่อนหน้าสำหรับเปรียบเทียบ YoY (เมื่อนำเข้ายอดขายปีก่อนแล้วจะแสดงการเปรียบเทียบอัตโนมัติ)`;
+    const k = (label, key, c) => ({
+      label, value: fmt(a[key]), neg: a[key] < 0, c,
+      badge: b ? badge(yoy(a[key], b[key])) : "",
+      sub: b ? ` YoY · ปีก่อน ${fmt(b[key])}` : key === "revenue" ? "" : `${pct(a[key], a.revenue)} ของรายได้`,
+    });
+    const items = [k("รายได้รวม", "revenue", "#d65a32"), k("กำไรขั้นต้น", "gross_profit", C.gp), k("กำไรสุทธิ", "net_profit", C.np), k("EBITDA", "ebitda", C.ebitda)];
+    if (s) items.push({ label: "Same Store Sales", value: signed(s.growth), neg: s.growth < 0, c: C.purple, sub: `${s.stores} สาขาเดิม` });
+    kpis("ex-kpis", items);
+
+    const per = keys.map(key => ({ key, a: agg(A, [key], months), b: B ? agg(B, [key], months) : null }))
+      .filter(p => p.a.revenue > 0 || (p.b && p.b.revenue > 0));
+    const isNew = p => B && p.a.revenue > 0 && !(p.b.revenue > 0);
+    const insights = [];
+    if (b) {
+      const g = yoy(a.revenue, b.revenue);
+      insights.push(`รายได้ช่วงเดียวกัน${g >= 0 ? "เพิ่มขึ้น" : "ลดลง"} ${Math.abs(g ?? 0).toFixed(1)}% จาก ${money(b.revenue)} เป็น ${money(a.revenue)} บาท`);
+      if (s.growth != null) insights.push(`Same Store Sales (${s.stores} สาขาเดิม) ${s.growth >= 0 ? "เติบโต" : "ลดลง"} ${Math.abs(s.growth).toFixed(1)}%`);
+      const fresh = per.filter(isNew);
+      if (fresh.length) {
+        const total = fresh.reduce((t, p) => t + p.a.revenue, 0);
+        insights.push(`สาขาใหม่ ${fresh.map(p => nameOf(p.key)).join(", ")} สร้างรายได้ ${money(total)} บาท (${pct(total, a.revenue)} ของรายได้รวม)`);
+      }
+      insights.push(`กำไรสุทธิ ${money(a.net_profit)} บาท เทียบกับ ${money(b.net_profit)} บาทในช่วงเดียวกันของปีก่อน`);
+      const pts = (x, y) => x == null || y == null ? "–" : `${x - y >= 0 ? "+" : "−"}${Math.abs(x - y).toFixed(1)} pts`;
+      const gpA = ratio(a.gross_profit, a.revenue), gpB = ratio(b.gross_profit, b.revenue);
+      const npA = ratio(a.net_profit, a.revenue), npB = ratio(b.net_profit, b.revenue);
+      insights.push(`GP margin ${pctText(gpA)} (${pts(gpA, gpB)}) · NP margin ${pctText(npA)} (${pts(npA, npB)})`);
+    } else {
+      insights.push(`รายได้ ${money(a.revenue)} บาท · GP margin ${pct(a.gross_profit, a.revenue)} · NP margin ${pct(a.net_profit, a.revenue)}`);
+    }
+    const margins = per.filter(p => p.a.revenue > 0).map(p => ({ key: p.key, m: ratio(p.a.net_profit, p.a.revenue) })).sort((x, y) => y.m - x.m);
+    if (margins.length) insights.push(`สาขา NP margin สูงสุด: ${nameOf(margins[0].key)} (${pctText(margins[0].m)})`
+      + (margins.length > 1 ? ` · ต่ำสุด: ${nameOf(margins.at(-1).key)} (${pctText(margins.at(-1).m)})` : ""));
+    $("ex-insights").innerHTML = insights.map(t => `<li>${esc(t)}</li>`).join("");
+
+    per.sort((x, y) => y.a.revenue - x.a.revenue);
+    $("ex-table").innerHTML = `<thead><tr><th>สาขา</th>${B ? `<th>รายได้ FY ${B.year_be}</th>` : ""}<th>รายได้ FY ${A.year_be}</th>${B ? "<th>YoY</th>" : ""}`
+      + `<th>กำไรสุทธิ FY ${A.year_be}</th><th>NP%</th><th>EBITDA FY ${A.year_be}</th></tr></thead><tbody>`
+      + per.map(p => `<tr><td><span class="bdot" style="background:${color(p.key)}"></span>${esc(nameOf(p.key))}${isNew(p) ? ' <span class="badge new">NEW</span>' : ""}</td>`
+        + (B ? numTd(p.b.revenue) : "") + numTd(p.a.revenue) + (B ? `<td>${isNew(p) ? "–" : badge(yoy(p.a.revenue, p.b.revenue))}</td>` : "")
+        + numTd(p.a.net_profit) + pctTd(ratio(p.a.net_profit, p.a.revenue)) + numTd(p.a.ebitda) + "</tr>").join("")
+      + `<tr class="total"><td>รวม</td>${B ? numTd(b.revenue) : ""}${numTd(a.revenue)}${B ? `<td>${badge(yoy(a.revenue, b.revenue))}</td>` : ""}`
+      + `${numTd(a.net_profit)}${pctTd(ratio(a.net_profit, a.revenue))}${numTd(a.ebitda)}</tr></tbody>`;
+  }
+
+  // ---------- load ----------
+  function bangkokYear() { return new Date(Date.now() + 7 * 3600 * 1000).getUTCFullYear(); }
+  function mergeOrder() {
+    for (const y of Object.keys(state.years).map(Number).sort((a, b) => b - a))
+      for (const k of state.years[y].branch_order || []) if (!state.order.includes(k)) { state.order.push(k); state.branches.add(k); }
+  }
+  // Years are loaded on demand: the current year first (older years one by one only until one has sales); the
+  // others when their chip is clicked or when SSS / Executive Summary needs every year.
+  // refresh=true makes the server recompute the loaded years instead of using its stored report.
+  function yearList() { const now = bangkokYear(); return [now, now - 1, now - 2, now - 3]; }
+  function multiYearTab() { return state.tab === "sss" || state.tab === "exec"; }
+  async function fetchYears(ys, refresh = false) {
+    ys.forEach(y => state.loading.add(y));
+    if (D()) renderControls();
+    const results = await Promise.allSettled(ys.map(y => getJson(`/api/v1/pnl-report?year=${y}${refresh ? "&refresh=true" : ""}`)
+      .then(value => { state.years[y] = value; mergeOrder(); })
+      .finally(() => state.loading.delete(y))));
+    return { failed: ys.filter((y, i) => results[i].status === "rejected"),
+             error: results.find(r => r.status === "rejected")?.reason };
+  }
+  function failedText(failed) {
+    return failed.length ? `โหลดข้อมูลบางปีไม่สำเร็จ: ${failed.map(y => `FY ${y + 543}`).join(", ")}` : "";
+  }
+  async function loadYear(y) {
+    setStatus("กำลังโหลดข้อมูล…");
+    const { failed } = await fetchYears([y]);
+    setStatus(failedText(failed));
+    if (state.years[y]) selectYear(y);
+    else render();
+  }
+  async function loadAllYears() {
+    const missing = yearList().filter(y => !state.years[y] && !state.loading.has(y));
+    if (!missing.length) return;
+    setStatus("กำลังโหลดข้อมูลปีก่อนหน้า…");
+    const { failed } = await fetchYears(missing);
+    setStatus(failedText(failed));
+    render();
+  }
+  async function load(refresh = false) {
+    setStatus(refresh ? "กำลังคำนวณข้อมูลใหม่…" : "กำลังโหลดข้อมูล…");
+    $("reload").disabled = true;
+    const failed = [];
+    let error = null;
+    const note = r => { failed.push(...r.failed); error = error || r.error; };
+    const loaded = Object.keys(state.years).map(Number);
+    if (refresh && loaded.length) note(await fetchYears(loaded, true));
+    else for (const y of yearList()) {
+      note(await fetchYears([y], refresh));
+      if (state.years[y] && yearHasRev(state.years[y])) break;
+    }
+    $("reload").disabled = false;
+    if (!Object.keys(state.years).length) {
+      setStatus(`โหลดรายงานไม่สำเร็จ\n${error?.message || ""}`, "error");
+      $("hdr-sub").textContent = "";
+      return;
+    }
+    setStatus(failedText(failed));
+    const withData = dataYears();
+    if (state.sssA == null && state.sssB == null) {
+      state.sssA = withData[0] ?? null;
+      state.sssB = withData[1] ?? null;
+    }
+    if (state.year == null || !state.years[state.year]) selectYear(withData[0] ?? Math.max(...Object.keys(state.years).map(Number)));
+    else render();
+    if (multiYearTab()) await loadAllYears();
+  }
+
+  const hashTab = location.hash.slice(1);
+  if (["overview", "pl", "sss", "exec"].includes(hashTab)) state.tab = hashTab;
+  document.querySelectorAll("[data-tab]").forEach(t => t.onclick = () => {
+    state.tab = t.dataset.tab;
+    history.replaceState(null, "", `#${state.tab}`);
+    render();
+    if (multiYearTab()) loadAllYears();
+  });
+  document.querySelectorAll("[data-plview]").forEach(b => b.onclick = () => { state.plView = b.dataset.plview; render(); });
+  document.querySelectorAll("[data-sss]").forEach(b => b.onclick = () => { state.sssMode = b.dataset.sss; render(); });
+  $("sss-a").onchange = e => { state.sssA = Number(e.target.value); if (state.sssB === state.sssA) state.sssB = null; render(); };
+  $("sss-b").onchange = e => { state.sssB = Number(e.target.value); if (state.sssB === state.sssA) state.sssA = null; render(); };
+  $("months-all").onclick = () => { state.months = new Set(MONTHS); render(); };
+  $("months-sales").onclick = () => { state.months = new Set(salesMonths(D(), brKeys(D()))); render(); };
+  $("months-data").onclick = () => { state.months = new Set(MONTHS.filter(m => D()?.available[m].length)); render(); };
+  $("months-clear").onclick = () => { state.months = new Set(); render(); };
+  $("branches-all").onclick = () => { state.order.forEach(k => state.branches.add(k)); render(); };
+  $("branches-clear").onclick = () => { const first = brKeys(D())[0]; state.branches = new Set([first]); render(); };
+  $("show-pct").onchange = e => { state.pct = e.target.checked; render(); };
+  $("pl-topscroll").onscroll = e => { if ($("pl-wrap").scrollLeft !== e.target.scrollLeft) $("pl-wrap").scrollLeft = e.target.scrollLeft; };
+  $("pl-wrap").addEventListener("scroll", e => { if ($("pl-topscroll").scrollLeft !== e.target.scrollLeft) $("pl-topscroll").scrollLeft = e.target.scrollLeft; });
+  window.addEventListener("resize", () => { if (state.tab === "pl") syncTopScroll(); });
+  $("csv").onclick = downloadCsv;
+  $("drill-close").onclick = () => { $("drill").hidden = true; };
+  $("drill-all").onclick = () => drillContext && drill(drillContext.branch, drillContext.month, null, null);
+  $("reload").onclick = () => load(true);
+  load();
+</script>
+</body>
+</html>

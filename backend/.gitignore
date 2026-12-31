@@ -49,5 +49,7 @@ tests/*
 !tests/test_dropbox_excel_formats.py
 !tests/test_petty_cash_job.py
 !tests/test_pnl_import_job.py
+!tests/test_pnl_report.py
+!tests/test_document_edit_api.py
 !tests/dropbox_financial_sample.xls
 !tests/test_recipe_pdf.py

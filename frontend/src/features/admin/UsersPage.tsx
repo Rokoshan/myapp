@@ -35,6 +35,7 @@ const recipeLevels: { value: RecipeLevel; label: string }[] = [
 const extraOptions = [
   { value: 'material_cost.view', label: 'Material Cost (ราคาวัตถุดิบ)' },
   { value: 'food_cost.view', label: 'Food Cost (ต้นทุนอาหาร)' },
+  { value: 'pnl.view', label: 'P&L (งบกำไรขาดทุนรายสาขา)' },
 ]
 const scopeOptions = [
   { value: 'scope.central_kitchen', label: 'ครัวกลาง' },
@@ -54,6 +55,7 @@ const labels: Partial<Record<Permission, string>> = {
   'waste.central_kitchen': 'Waste CK',
   'waste.branch': 'Waste สาขา',
   'stock_movement.view': 'Stock Movement',
+  'pnl.view': 'P&L',
 }
 
 function toValues(account: Account | null): Values {
@@ -64,7 +66,7 @@ function toValues(account: Account | null): Values {
     active: account?.active ?? true,
     recipes: has('recipes.publish') ? 'recipes.publish' : has('recipes.edit') ? 'recipes.edit'
       : has('recipes.view') ? 'recipes.view' : 'none',
-    extras: (['material_cost.view', 'food_cost.view'] as Permission[]).filter(has),
+    extras: (['material_cost.view', 'food_cost.view', 'pnl.view'] as Permission[]).filter(has),
     scopes: account ? (['scope.central_kitchen', 'scope.branch'] as Permission[]).filter(has)
       : ['scope.central_kitchen', 'scope.branch'],
     withdrawals: withdrawalPermissions.filter(has),

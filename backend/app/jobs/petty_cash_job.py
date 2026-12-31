@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from app.jobs.pnl_report_refresh import refresh_pnl_report
 logger = logging.getLogger("app.jobs.petty_cash_job")
 
 THAI_TZ = ZoneInfo("Asia/Bangkok")
@@ -329,6 +330,8 @@ def cli(argv: list[str] | None = None) -> None:
         logger.exception("Petty cash job failed elapsed_seconds=%.3f", perf_counter() - started)
         raise SystemExit(1)
     print(summarize(result))
+    if not args.dry_run:
+        refresh_pnl_report({workbook.period.year for workbook in result.workbooks})
     logger.info("Petty cash job completed imported=%d rejected=%d emailed=%s elapsed_seconds=%.3f",
                 len(result.imported), len(result.rejected), result.emailed, perf_counter() - started)
     if result.failed:

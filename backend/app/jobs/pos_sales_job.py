@@ -11,6 +11,7 @@ import logging
 from time import perf_counter
 from datetime import date
 
+from app.jobs.pnl_report_refresh import refresh_pnl_report
 from app.logging_config import configure_logging
 
 logger = logging.getLogger("app.jobs.pos_sales_job")
@@ -40,6 +41,8 @@ async def main(headless: bool = False, import_location: str = '', month: int = N
             except Exception:
                 logger.exception("POS browser cleanup failed elapsed_seconds=%.3f", perf_counter() - started)
                 raise
+            # Days are committed one by one, so refresh after a failed run too.
+            await asyncio.to_thread(refresh_pnl_report, [year])
     logger.info("POS sales job completed elapsed_seconds=%.3f", perf_counter() - started)
 
 

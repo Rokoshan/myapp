@@ -44,7 +44,7 @@ body {
 .page-heading { margin: 8px 0 28px; }
 .material-checkboxes { max-height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 10px 0; }
 .material-checkboxes small { display: block; color: #8a8178; }
-.ingredient-frame { display: block; width: 100%; min-height: 680px; border: 0; background: transparent; }
+.admin-frame { display: block; width: 100%; min-height: 680px; border: 0; background: transparent; }
 .material-table-wrap { position: relative; }
 .table-top-scroll { overflow-x: auto; overflow-y: hidden; height: 14px; margin-bottom: 6px; }
 .table-top-scroll > div { height: 1px; }

@@ -28,6 +28,7 @@ Data scopes scope.central_kitchen / scope.branch limit recipe types (none set = 
 admins manage accounts at /api/v1/admin/users.
 Food cost (food_cost.view + scope): /api/v1/food-cost/central-kitchen and /branch; see app/food_cost_api.py.
 Promotion set menus (portal admin): /api/v1/set-menus; see app/set_menu_api.py.
+Branch P&L (pnl.view): HTML /admin/pnl, data /api/v1/pnl-report; see app/pnl_report_api.py.
 Recipe PDF display names (portal admin): /api/v1/recipe-display-names.
 Monthly price history: /api/v1/material-cost/ingredients and /report (material_cost.view).
 Weekly orders missing branches (portal admin): /api/v1/weekly-orders/missing-branches; see app/weekly_orders_api.py.
@@ -38,6 +39,9 @@ Stock movement (X-API-Key): /api/v1/stock-movement/waste, /sales-usage, /stockon
 (waste totals per branch, material usage from sales and stock-only items x recipes, branch stock reconciliation);
 see app/stock_movement_api.py. Portal report (stock_movement.view) and display units (admin): /api/v1/stock-report;
 see app/stock_report_api.py.
+Branch P&L (pnl.view): /api/v1/pnl-report?year=, /lines and /mapping; see app/pnl_report_api.py.
+Restaurant equipment records for the P&L (portal admin): /api/v1/pnl-equipment; see app/pnl_equipment_api.py.
+Admin edits of POS documents kept across imports (portal admin): /api/v1/document-edits; see app/document_edit_api.py.
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
 /api/v1/recipe-lookups; see app/recipe_api.py and docs/recipe-costing/README.md.
 """
@@ -54,6 +58,8 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.security import APIKeyHeader
 from mysql.connector import Error as MySQLError
@@ -70,7 +76,7 @@ from app.api_models import (
     SalesFilters,
 )
 from app.logging_config import configure_logging
-from app.portal_auth import COOKIE, require_permission, router as auth_router, users_router
+from app.portal_auth import COOKIE, PNL_VIEW, require_permission, router as auth_router, users_router
 from app.food_cost_api import router as food_cost_router
 from app.set_menu_api import router as set_menu_router
 from app.material_cost_api import router as material_cost_router
@@ -80,6 +86,9 @@ from app.order_template_api import router as order_template_router
 from app.waste_api import router as waste_router
 from app.stock_movement_api import router as stock_movement_router
 from app.stock_report_api import router as stock_report_router
+from app.pnl_report_api import clear_report_cache, router as pnl_report_router
+from app.pnl_equipment_api import router as pnl_equipment_router
+from app.document_edit_api import router as document_edit_router
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.sales_repository import SalesRepository
 from app.services.recipe_service import RecipeError, recost_after_price_change
@@ -123,6 +132,22 @@ app = FastAPI(
         "NULL monetary fields remain null when no values are available."
     ),
 )
+# JSON reports (P&L ~170 KB per year) compress to a few KB.
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+# Writes that cannot change P&L inputs keep the stored P&L reports.
+PNL_CACHE_KEEP_PATHS = ("/api/v1/auth", "/api/v1/admin/users", "/api/v1/pnl-report", "/api/v1/weekly-orders",
+                        "/api/v1/order-templates")
+
+
+@app.middleware("http")
+async def clear_pnl_report_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if (request.method in ("POST", "PUT", "PATCH", "DELETE") and 200 <= response.status_code < 300
+            and path.startswith("/api/v1/") and not path.startswith(PNL_CACHE_KEEP_PATHS)
+            and not path.endswith("preview")):
+        await run_in_threadpool(clear_report_cache)
+    return response
 
 
 def require_api_key(key: Annotated[str | None, Security(api_key_header)]):
@@ -225,6 +250,19 @@ def ingredient_admin_page(request: Request):
     require_permission(request, admin=True)
     return FileResponse(
         Path(__file__).resolve().parent / "templates" / "ingredient_admin.html",
+        media_type="text/html",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/admin/pnl", response_class=FileResponse)
+def pnl_report_page(request: Request):
+    """Portal page for the branch P&L (data from /api/v1/pnl-report)."""
+    if not request.cookies.get(COOKIE):
+        return RedirectResponse("/login", status_code=303)
+    require_permission(request, PNL_VIEW)
+    return FileResponse(
+        Path(__file__).resolve().parent / "templates" / "pnl_report.html",
         media_type="text/html",
         headers={"Cache-Control": "no-store"},
     )
@@ -562,6 +600,9 @@ app.include_router(order_template_router)
 app.include_router(waste_router)
 app.include_router(stock_movement_router, dependencies=[Depends(require_api_key)])
 app.include_router(stock_report_router)
+app.include_router(pnl_report_router)
+app.include_router(pnl_equipment_router)
+app.include_router(document_edit_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 
 

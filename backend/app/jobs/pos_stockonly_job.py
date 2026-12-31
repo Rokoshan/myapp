@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from time import perf_counter
 from zoneinfo import ZoneInfo
 
+from app.jobs.pnl_report_refresh import refresh_pnl_report
 from app.logging_config import configure_logging
 
 logger = logging.getLogger("app.jobs.pos_stockonly_job")
@@ -58,6 +59,8 @@ async def main(headless: bool = True, month: int = None, year: int = None,
             except Exception:
                 logger.exception("POS stock-only browser cleanup failed")
                 raise
+            # Branch-days are committed one by one, so refresh after a failed run too.
+            await asyncio.to_thread(refresh_pnl_report, [year])
     logger.info(
         "POS stock-only job completed branches=%d rows=%d elapsed_seconds=%.3f",
         len(imported), sum(len(rows) for rows in imported.values()), perf_counter() - started,

@@ -20,7 +20,7 @@ from time import perf_counter
 import pandas as pd
 from pandas.api import types as ptypes
 from app.db import mysql_client
-
+from app.repositories import document_overrides, sales_summary
 logger = logging.getLogger(__name__)
 
 class TransactionRepository:
@@ -166,6 +166,8 @@ class TransactionRepository:
             with self.mysql_client.get_connection() as connection:
                 cursor = None
                 try:
+                    stage = 'ensure_sales_summary'
+                    sales_summary.ensure_tables(connection)
                     stage = 'begin_transaction'
                     # Avoid gap locks on empty child ranges during concurrent imports.
                     connection.start_transaction(isolation_level='READ COMMITTED')
@@ -235,6 +237,10 @@ class TransactionRepository:
                             "(bill_id, payment_no, payment_type_id, payment_subtype_id, amount_baht) "
                             "VALUES (%s, %s, %s, %s, %s)", payment_rows,
                         )
+                    stage = 'refresh_sales_summary'
+                    sales_summary.refresh_days(cursor, {
+                        (row[1], row[2].date() if isinstance(row[2], dt.datetime) else row[2]) for row in bill_rows
+                    })
                     stage = 'commit'
                     connection.commit()
                     logger.info(
@@ -269,6 +275,7 @@ class TransactionRepository:
         with self.mysql_client.get_connection() as connection:
             cursor = None
             try:
+                sales_summary.ensure_tables(connection)
                 connection.start_transaction(isolation_level='READ COMMITTED')
                 cursor = connection.cursor(dictionary=True)
                 cursor.execute(f"SELECT bill_id FROM sales_bill WHERE {scope}", params)
@@ -277,6 +284,7 @@ class TransactionRepository:
                     found_marks = ', '.join(['%s'] * len(found))
                     for table in ('sales_bill_product', 'sales_bill_discount', 'sales_bill_payment', 'sales_bill'):
                         cursor.execute(f"DELETE FROM {table} WHERE bill_id IN ({found_marks})", tuple(found))
+                    sales_summary.refresh_days(cursor, {(branch_key, bill_date)})
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -543,6 +551,38 @@ class TransactionRepository:
         )
         return kept
 
+    def _skip_locked_documents(self, cursor, rows: list, context: str) -> list:
+        """Drop POS rows of documents locked by an admin edit; log locked documents whose POS lines changed
+        since the edit (compared with the POS lines stored at the first edit)."""
+        cursor.execute("SELECT document_no, original_json FROM document_overrides")
+        locked = dict(cursor.fetchall())
+        if not locked:
+            return rows
+        columns = self.DOCUMENT_COLUMNS_V2
+        no_i = columns.index('document_no')
+        pos_lines: Dict[str, list] = {}
+        kept = []
+        for row in rows:
+            if row[no_i] in locked:
+                pos_lines.setdefault(row[no_i], []).append(dict(zip(columns, row)))
+            else:
+                kept.append(row)
+        changed = sorted(
+            number for number, lines in pos_lines.items()
+            if document_overrides.line_signature(lines)
+            != document_overrides.line_signature(locked[number])
+        )
+        logger.info(
+            "Document transactions V2 locked documents kept %s documents=%d skipped_rows=%d",
+            context, len(pos_lines), len(rows) - len(kept),
+        )
+        if changed:
+            logger.warning(
+                "Document transactions V2 POS changed locked documents %s count=%d documents=%s",
+                context, len(changed), ",".join(changed[:50]),
+            )
+        return kept
+
     @staticmethod
     def _document_text(value: Any, key: str, limit: int, required: bool, label: str) -> Optional[str]:
         """Trim text; '' and '-' (the report's empty marker) become NULL or fail when required."""
@@ -590,6 +630,8 @@ class TransactionRepository:
         would need truncation or invalid values fail the whole import before the database is touched.
         Carry-forward (ใบยกยอดสินค้า) lines whose material is not in the previous month's
         ending_template are dropped; a missing template fails the import without changes.
+        Documents locked by an admin edit (document_overrides) are kept as edited: their rows are
+        neither deleted nor replaced, and POS changes to them are only logged.
         """
         started = perf_counter()
         context = f"run_id={run_id or '-'} month={month} year={year}"
@@ -676,14 +718,19 @@ class TransactionRepository:
             with self.mysql_client.get_connection() as connection:
                 cursor = None
                 try:
+                    stage = 'ensure_document_overrides'
+                    document_overrides.ensure_tables(connection)
                     stage = 'begin_transaction'
                     connection.start_transaction()
                     cursor = connection.cursor()
                     stage = 'filter_carry_forward'
                     rows = self._filter_carry_forward_rows(cursor, rows, start_date, context)
+                    stage = 'skip_locked_documents'
+                    rows = self._skip_locked_documents(cursor, rows, context)
                     stage = 'delete_month'
                     cursor.execute(
-                        "DELETE FROM document_transactions WHERE document_date BETWEEN %s AND %s",
+                        "DELETE FROM document_transactions WHERE document_date BETWEEN %s AND %s AND "
+                        + document_overrides.UNLOCKED_SQL,
                         (start_date, end_date),
                     )
                     deleted = cursor.rowcount

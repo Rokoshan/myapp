@@ -14,6 +14,7 @@ export type Permission =
   | 'waste.central_kitchen'
   | 'waste.branch'
   | 'stock_movement.view'
+  | 'pnl.view'
 export const wastePermissions: Permission[] = ['waste.central_kitchen', 'waste.branch']
 export interface PortalUser {
   username: string

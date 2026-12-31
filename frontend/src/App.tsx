@@ -6,10 +6,13 @@ import { wastePermissions, withdrawalPermissions } from './auth/sessionStore'
 import { AppLayout } from './components/AppLayout'
 import { PortalPage } from './components/PortalPage'
 import { UsersPage } from './features/admin/UsersPage'
+import { DocumentEditsPage } from './features/documentEdits/DocumentEditsPage'
 import { FoodCostPage } from './features/foodCost/FoodCostPage'
 import { IngredientAdminPage } from './features/ingredients/IngredientAdminPage'
 import { MaterialCostPage } from './features/materialCost/MaterialCostPage'
 import { OrderTemplatePage } from './features/orderTemplates/OrderTemplatePage'
+import { EquipmentRecordsPage } from './features/pnl/EquipmentRecordsPage'
+import { PnlReportPage } from './features/pnl/PnlReportPage'
 import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
 import { DisplayNamesPage } from './features/recipes/DisplayNamesPage'
 import { RecipeImportPage } from './features/recipes/RecipeImportPage'
@@ -70,6 +73,9 @@ const router = createBrowserRouter([
           { element: <RequirePermission permission="stock_movement.view" />, children: [
             { path: 'stock-movement', element: <StockMovementPage /> },
           ] },
+          { element: <RequirePermission permission="pnl.view" />, children: [
+            { path: 'pnl', element: <PnlReportPage /> },
+          ] },
           { element: <RequirePermission admin />, children: [
             { path: 'recipe-display-names', element: <DisplayNamesPage /> },
             { path: 'set-menus', element: <SetMenuPage /> },
@@ -79,6 +85,8 @@ const router = createBrowserRouter([
             { path: 'users', element: <UsersPage /> },
             { path: 'weekly-orders/missing-branches', element: <WeeklyOrderMissingBranchesPage /> },
             { path: 'order-templates', element: <OrderTemplatePage /> },
+            { path: 'pnl-equipment', element: <EquipmentRecordsPage /> },
+            { path: 'document-edits', element: <DocumentEditsPage /> },
           ] },
           { path: '*', element: <NotFound /> },
         ] },

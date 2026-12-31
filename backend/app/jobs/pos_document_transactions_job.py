@@ -2,7 +2,8 @@
 
 Every document detail page is opened (V2). Only the selected month is replaced,
 after all groups and documents succeed, in one transaction. Other months are
-retained. Failures roll back the replacement and are logged with tracebacks.
+retained. Documents edited on the admin page /document-edits (document_overrides)
+are kept as edited and not replaced. Failures roll back the replacement and are logged with tracebacks.
 Carry-forward (ใบยกยอดสินค้า) lines are kept only for materials in the previous
 month's ending_template (Central Kitchen: ck, other branches: branch); if that
 template is missing the month is not imported.
@@ -17,8 +18,10 @@ Set LOG_LEVEL=DEBUG to log every document page.
 import argparse
 import asyncio
 import logging
+from datetime import date
 from time import perf_counter
 
+from app.jobs.pnl_report_refresh import refresh_pnl_report
 from app.logging_config import configure_logging
 from app.services import update_document_prices
 
@@ -58,6 +61,10 @@ async def main(headless: bool = True, month: int = None, year: int = None, max_c
     except Exception:
         logger.exception("POS price update failed elapsed_seconds=%.3f", perf_counter() - started)
         raise
+    today = date.today()
+    year, month = year or today.year, month or today.month
+    # The month's closing stock is the next month's opening stock (also January of the next year).
+    await asyncio.to_thread(refresh_pnl_report, [year, year + 1] if month == 12 else [year])
     logger.info("POS document transactions job completed elapsed_seconds=%.3f", perf_counter() - started)
 
 

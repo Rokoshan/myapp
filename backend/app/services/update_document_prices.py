@@ -15,6 +15,8 @@ later price of that code. The ingredient admin API calls it after saving a price
 
 Manual run: python -m app.services.update_document_prices --month 11 --year 2026 [--dry-run]
 Reprice one code: python -m app.services.update_document_prices --code BVAL01003 --from 2026-11-24 [--dry-run]
+
+Documents locked by an admin edit (app/repositories/document_overrides.py) are never changed.
 """
 
 import argparse
@@ -29,6 +31,8 @@ from time import perf_counter
 from zoneinfo import ZoneInfo
 
 from bson.decimal128 import Decimal128
+
+from app.repositories.document_overrides import UNLOCKED_SQL, ensure_tables_for
 
 logger = logging.getLogger("app.services.update_document_prices")
 
@@ -50,29 +54,32 @@ REASON_LABELS = {
 SELECT_ROWS_SQL = (
     "SELECT document_no, line_no, document_date, document_type, material_code, material_name, "
     "material_unit, branch FROM document_transactions "
-    "WHERE document_date BETWEEN %s AND %s AND material_cost = 0 "
+    "WHERE document_date BETWEEN %s AND %s AND material_cost = 0 AND " + UNLOCKED_SQL + " "
     "ORDER BY document_date, document_no, line_no"
 )
 UPDATE_SQL = (
     "UPDATE document_transactions SET material_cost = %s "
-    "WHERE document_no = %s AND line_no = %s AND material_cost = 0"
+    "WHERE document_no = %s AND line_no = %s AND material_cost = 0 AND " + UNLOCKED_SQL
 )
 SELECT_MATERIAL_ROWS_SQL = (
     "SELECT document_no, line_no, document_date, document_type, material_code, material_name, "
     "material_unit, branch FROM document_transactions "
-    "WHERE material_code = %s AND document_date >= %s{until} "
+    "WHERE material_code = %s AND document_date >= %s{until} AND " + UNLOCKED_SQL + " "
     "ORDER BY document_date, document_no, line_no"
 )
-REPRICE_SQL = "UPDATE document_transactions SET material_cost = %s WHERE document_no = %s AND line_no = %s"
+REPRICE_SQL = (
+    "UPDATE document_transactions SET material_cost = %s WHERE document_no = %s AND line_no = %s AND "
+    + UNLOCKED_SQL
+)
 SELECT_CODE_ROWS_SQL = (
     "SELECT document_no, line_no, document_date, document_type, material_code, material_name, "
     "material_unit, branch FROM document_transactions "
-    "WHERE material_code = %s{conditions} "
+    "WHERE material_code = %s{conditions} AND " + UNLOCKED_SQL + " "
     "ORDER BY document_date, document_no, line_no"
 )
 RESET_UNIT_COSTS_SQL = (
     "UPDATE document_transactions SET material_cost = 0 "
-    "WHERE material_code = %s AND material_cost <> 0 AND TRIM(material_unit) IN ({units})"
+    "WHERE material_code = %s AND material_cost <> 0 AND TRIM(material_unit) IN ({units}) AND " + UNLOCKED_SQL
 )
 
 
@@ -252,6 +259,7 @@ def update_document_prices(start_date: date, end_date: date, *, dry_run: bool = 
 
     started = perf_counter()
     result = PriceUpdateResult(start_date, end_date)
+    ensure_tables_for(mysql_client)
     with mysql_client.get_cursor() as cursor:
         cursor.execute(SELECT_ROWS_SQL, (start_date, end_date))
         rows = cursor.fetchall()
@@ -294,6 +302,7 @@ def reprice_material(code: str, start_date: date, *, dry_run: bool = False,
     result = PriceUpdateResult(start_date, end_date)
     sql = SELECT_MATERIAL_ROWS_SQL.format(until="" if next_date is None else " AND document_date < %s")
     params = (code, start_date) if next_date is None else (code, start_date, next_date)
+    ensure_tables_for(mysql_client)
     with mysql_client.get_cursor() as cursor:
         cursor.execute(sql, params)
         rows = cursor.fetchall()
@@ -334,6 +343,7 @@ def price_code_rows(code: str, units: list | None = None, *, zero_cost_only: boo
             return PriceUpdateResult(None, None)
         conditions += f" AND TRIM(material_unit) IN ({', '.join(['%s'] * len(units))})"
         params += units
+    ensure_tables_for(mysql_client)
     with mysql_client.get_cursor() as cursor:
         cursor.execute(SELECT_CODE_ROWS_SQL.format(conditions=conditions), tuple(params))
         rows = cursor.fetchall()
@@ -366,6 +376,7 @@ def reset_unit_costs(code: str, units: list, *, mysql_client=None) -> int:
     units = _clean_units(units)
     if not units:
         return 0
+    ensure_tables_for(mysql_client)
     with mysql_client.get_connection() as connection:
         cursor = None
         try:

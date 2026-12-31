@@ -42,6 +42,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from app.jobs.pnl_report_refresh import refresh_pnl_report
 logger = logging.getLogger("app.jobs.pnl_import_job")
 
 THAI_TZ = ZoneInfo("Asia/Bangkok")
@@ -443,6 +444,8 @@ def cli(argv: list[str] | None = None) -> None:
         logger.exception("P&L import job failed elapsed_seconds=%.3f", perf_counter() - started)
         raise SystemExit(1)
     print(summarize(result))
+    if not args.dry_run:
+        refresh_pnl_report({source.period.year for source in result.sources})
     logger.info("P&L import job completed imported=%d rejected=%d failed=%d emailed=%s elapsed_seconds=%.3f",
                 len(result.with_status("imported")), len(result.with_status("rejected")),
                 len(result.with_status("failed")), result.emailed, perf_counter() - started)

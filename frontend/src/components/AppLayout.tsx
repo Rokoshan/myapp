@@ -43,6 +43,9 @@ export function AppLayout() {
     : pathname.startsWith('/stock-display-units') ? '/stock-display-units'
     : pathname.startsWith('/stock-continuity-exclusions') ? '/stock-continuity-exclusions'
     : pathname.startsWith('/users') ? '/users'
+    : pathname.startsWith('/pnl-equipment') ? '/pnl-equipment'
+    : pathname.startsWith('/document-edits') ? '/document-edits'
+    : pathname.startsWith('/pnl') ? '/pnl'
     : pathname.startsWith('/ingredients') ? '/ingredients' : '/'
   const has = (permission: Permission) => user?.permissions.includes(permission) ?? false
   const link = (path: string, label: string) => ({ key: path, label: <Link to={path}>{label}</Link> })
@@ -58,11 +61,14 @@ export function AppLayout() {
     ]),
     ...group('records-group', 'Records', [
       wastePermissions.some(has) && link('/waste', 'Waste'),
+      !!user?.admin && link('/pnl-equipment', 'Restaurant Equipment'),
+      !!user?.admin && link('/document-edits', 'POS Document Edits'),
     ]),
     ...group('reports-group', 'Reports', [
       has('food_cost.view') && link('/food-cost', 'Food Cost'),
       withdrawalPermissions.some(has) && link('/withdrawals', 'Transfer'),
       has('stock_movement.view') && link('/stock-movement', 'Stock Movement'),
+      has('pnl.view') && link('/pnl', 'P&L'),
     ]),
     ...group('ingredients-group', 'Ingredients', [
       !!user?.admin && link('/ingredients', 'Ingredients'),
