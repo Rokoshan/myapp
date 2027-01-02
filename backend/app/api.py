@@ -41,6 +41,8 @@ see app/stock_movement_api.py. Portal report (stock_movement.view) and display u
 see app/stock_report_api.py.
 Branch P&L (pnl.view): /api/v1/pnl-report?year=, /lines and /mapping; see app/pnl_report_api.py.
 Restaurant equipment records for the P&L (portal admin): /api/v1/pnl-equipment; see app/pnl_equipment_api.py.
+Accounting invoices and receipts per branch and month (portal admin): /api/v1/accounting-invoices; see
+app/accounting_invoice_api.py.
 Admin edits of POS documents kept across imports (portal admin): /api/v1/document-edits; see app/document_edit_api.py.
 Recipe costing (portal permissions or RECIPE_ADMIN_API_KEY): /api/v1/recipes, /api/v1/recipe-versions and
 /api/v1/recipe-lookups; see app/recipe_api.py and docs/recipe-costing/README.md.
@@ -89,6 +91,7 @@ from app.stock_report_api import router as stock_report_router
 from app.pnl_report_api import clear_report_cache, router as pnl_report_router
 from app.ending_mockup_api import router as ending_mockup_router
 from app.pnl_equipment_api import router as pnl_equipment_router
+from app.accounting_invoice_api import router as accounting_invoice_router
 from app.document_edit_api import router as document_edit_router
 from app.repositories.ingredient_repository import IngredientRepository
 from app.repositories.sales_repository import SalesRepository
@@ -604,6 +607,7 @@ app.include_router(stock_report_router)
 app.include_router(pnl_report_router)
 app.include_router(ending_mockup_router)
 app.include_router(pnl_equipment_router)
+app.include_router(accounting_invoice_router)
 app.include_router(document_edit_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])
 

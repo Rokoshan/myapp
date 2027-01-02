@@ -57,3 +57,4 @@ tests/*
 !tests/test_document_edit_api.py
 !tests/dropbox_financial_sample.xls
 !tests/test_recipe_pdf.py
+!tests/test_accounting_invoice.py

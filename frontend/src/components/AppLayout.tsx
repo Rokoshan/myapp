@@ -46,6 +46,8 @@ export function AppLayout() {
     : pathname.startsWith('/pnl-equipment') ? '/pnl-equipment'
     : pathname.startsWith('/ending-mockup-import') ? '/ending-mockup-import'
     : pathname.startsWith('/document-edits') ? '/document-edits'
+    : pathname.startsWith('/accounting-invoices') ? '/accounting-invoices'
+    : pathname.startsWith('/accounting-settings') ? '/accounting-settings'
     : pathname.startsWith('/pnl') ? '/pnl'
     : pathname.startsWith('/ingredients') ? '/ingredients' : '/'
   const has = (permission: Permission) => user?.permissions.includes(permission) ?? false
@@ -70,6 +72,7 @@ export function AppLayout() {
       withdrawalPermissions.some(has) && link('/withdrawals', 'Transfer'),
       has('stock_movement.view') && link('/stock-movement', 'Stock Movement'),
       has('pnl.view') && link('/pnl', 'P&L'),
+      !!user?.admin && link('/accounting-invoices', 'Accounting Invoice'),
     ]),
     ...group('ingredients-group', 'Ingredients', [
       !!user?.admin && link('/ingredients', 'Ingredients'),
@@ -81,6 +84,7 @@ export function AppLayout() {
       link('/order-templates', 'Order From'),
       link('/stock-display-units', 'Stock Display Unit'),
       link('/stock-continuity-exclusions', 'Sales Continuity'),
+      link('/accounting-settings', 'Accounting Invoice'),
       link('/ending-mockup-import', 'Ending Mockup Import'),
     ]),
     ...(user?.admin ? [link('/users', 'Users')] : []),

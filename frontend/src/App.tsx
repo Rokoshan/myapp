@@ -6,6 +6,8 @@ import { wastePermissions, withdrawalPermissions } from './auth/sessionStore'
 import { AppLayout } from './components/AppLayout'
 import { PortalPage } from './components/PortalPage'
 import { UsersPage } from './features/admin/UsersPage'
+import { AccountingInvoicesPage } from './features/accounting/AccountingInvoicesPage'
+import { AccountingSettingsPage } from './features/accounting/AccountingSettingsPage'
 import { DocumentEditsPage } from './features/documentEdits/DocumentEditsPage'
 import { FoodCostPage } from './features/foodCost/FoodCostPage'
 import { IngredientAdminPage } from './features/ingredients/IngredientAdminPage'
@@ -89,6 +91,8 @@ const router = createBrowserRouter([
             { path: 'pnl-equipment', element: <EquipmentRecordsPage /> },
             { path: 'ending-mockup-import', element: <EndingMockupImportPage /> },
             { path: 'document-edits', element: <DocumentEditsPage /> },
+            { path: 'accounting-invoices', element: <AccountingInvoicesPage /> },
+            { path: 'accounting-settings', element: <AccountingSettingsPage /> },
           ] },
           { path: '*', element: <NotFound /> },
         ] },

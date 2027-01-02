@@ -110,7 +110,7 @@ export function MaterialLedgerModal({ year, month, branchKey, materialCode, onCl
   return (
     <Modal open={!!materialCode} onCancel={onClose} footer={null} width={1150} destroyOnHidden
       title={`แสดงความเคลื่อนไหววัตถุดิบ · ${materialCode ?? ''} : ${data?.material_name ?? ''}`}>
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <Flex wrap gap="middle" align="center">
           <Select allowClear placeholder="เลือกชนิดเอกสาร (ทั้งหมด)" style={{ width: 280 }} value={type} onChange={setType}
             aria-label="ชนิดเอกสาร" options={types.map((value) => ({ value, label: value }))} />
@@ -118,7 +118,7 @@ export function MaterialLedgerModal({ year, month, branchKey, materialCode, onCl
             { value: 'display', label: `หน่วยแสดงผล (${data?.display_unit ?? 'สั่ง'})`, disabled: !!data && !data.display_factor },
             { value: 'base', label: `หน่วยฐาน (${data?.base_unit ?? '-'})` },
           ]} />
-          {data && <Typography.Text type="secondary">{data.branch_name} · {formatDate(data.opening_date)} – {formatDate(data.closing_date)}</Typography.Text>}
+          {data && <Typography.Text type="secondary" style={{marginLeft: 'auto'}}>{data.branch_name} · {formatDate(data.opening_date)} – {formatDate(data.closing_date)}</Typography.Text>}
         </Flex>
         {ledger.error && <ErrorAlert error={ledger.error} />}
         {!!data?.unconverted_count && (
