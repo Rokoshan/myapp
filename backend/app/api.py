@@ -87,6 +87,7 @@ from app.waste_api import router as waste_router
 from app.stock_movement_api import router as stock_movement_router
 from app.stock_report_api import router as stock_report_router
 from app.pnl_report_api import clear_report_cache, router as pnl_report_router
+from app.ending_mockup_api import router as ending_mockup_router
 from app.pnl_equipment_api import router as pnl_equipment_router
 from app.document_edit_api import router as document_edit_router
 from app.repositories.ingredient_repository import IngredientRepository
@@ -601,6 +602,7 @@ app.include_router(waste_router)
 app.include_router(stock_movement_router, dependencies=[Depends(require_api_key)])
 app.include_router(stock_report_router)
 app.include_router(pnl_report_router)
+app.include_router(ending_mockup_router)
 app.include_router(pnl_equipment_router)
 app.include_router(document_edit_router)
 app.include_router(recipe_router, dependencies=[Depends(require_recipe_key)])

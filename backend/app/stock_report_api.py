@@ -8,6 +8,9 @@ GET  /api/v1/stock-report/continuity?year=&month=&branch_key=
 GET  /api/v1/stock-report/balance?year=&month=&branch_key=
                                                     daily balance of materials used by sales, with the cause
                                                     when the branch sold more than its stock in the system
+GET  /api/v1/stock-report/material?year=&month=&branch_key=&material_code=
+                                                    movements of one material with the running balance
+                                                    (app.stock_movement_api.material_ledger_branch)
 GET  /api/v1/stock-report/display-units             materials (Order From and branch recipes) with their units and
                                                     chosen display unit (admin)
 PUT  /api/v1/stock-report/display-units             set or reset (display_unit null) display units (admin)
@@ -33,7 +36,8 @@ from app.repositories.waste_repository import WasteRepository
 from app.services.recipe_costing import find_unit
 from app.services.stock_reconcile import START_YEAR_MONTH
 from app.stock_movement_api import (
-    NOT_IN_CATALOG, BranchNotFound, reconcile_branch, sales_continuity_branch, stock_balance_branch,
+    NOT_IN_CATALOG, BranchNotFound, material_ledger_branch, reconcile_branch, sales_continuity_branch,
+    stock_balance_branch,
 )
 
 router = APIRouter(prefix="/api/v1/stock-report", tags=["stock-report"])
@@ -80,6 +84,14 @@ def continuity(response: Response, user: Annotated[dict, Depends(_stock_user)], 
 def balance(response: Response, user: Annotated[dict, Depends(_stock_user)], year: Year, month: Month,
             branch_key: BranchKey):
     return _branch_report(stock_balance_branch, response, user, year, month, branch_key)
+
+
+@router.get("/material")
+def material(response: Response, user: Annotated[dict, Depends(_stock_user)], year: Year, month: Month,
+             branch_key: BranchKey, material_code: Annotated[str, Query(min_length=1, max_length=15)]):
+    def build(connection, year, month, branch_key):
+        return material_ledger_branch(connection, year, month, branch_key, material_code.strip())
+    return _branch_report(build, response, user, year, month, branch_key)
 
 
 def _branch_report(build, response: Response, user: dict, year: int, month: int, branch_key: str):

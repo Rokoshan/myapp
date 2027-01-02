@@ -3,6 +3,7 @@
 import json
 from datetime import date
 
+from app.repositories.ending_mockup_repository import EndingMockupRepository
 from app.repositories.food_cost_repository import FoodCostRepository
 
 CK_CODE = "CK"
@@ -100,6 +101,17 @@ class StockMovementRepository(FoodCostRepository):
             " GROUP BY document_type, is_closing, material_code, material_unit",
             (end, branch, start, end, start, end))
 
+    def mockup_closing(self, branch_key: str, ending_date: date) -> list[dict] | None:
+        """Lines of the branch's usable Ending Mockup snapshot for `ending_date` (last day of the month),
+        None without one. An empty list is a valid snapshot whose counts were all 0."""
+        EndingMockupRepository(self.connection).ensure_tables()
+        if self._one("SELECT 1 FROM ending_mockup_status WHERE ending_date = %s AND branchkey = %s "
+                     "AND status IN ('mockup', 'unpriced')", (ending_date, branch_key)) is None:
+            return None
+        return self._all(
+            "SELECT material_code, material_name, material_unit, quantity FROM ending_mockup_lines "
+            "WHERE ending_date = %s AND branchkey = %s ORDER BY line_no", (ending_date, branch_key))
+
     def branch_transfers_out(self, branch: str, start: date, end: date) -> list[dict]:
         """Transfer documents sent by the branch (from_branch) in [start, end)."""
         return self._all(
@@ -117,6 +129,31 @@ class StockMovementRepository(FoodCostRepository):
             " (branch = %s AND document_type IN ('ใบรับสินค้าตรง', 'ใบรับสินค้าจากโอนถ่าย', 'ใบรับสินค้าจากสั่งซื้อ'))"
             " OR (from_branch = %s AND document_type = 'เอกสารโอนย้ายสินค้า'))"
             " GROUP BY kind, day, material_code, material_unit", (start, end, branch, branch))
+
+    def material_documents(self, branch: str, material_code: str, start: date, end: date) -> list[dict]:
+        """Receipts and transfers sent of one material of a branch in [start, end) per document and unit, plus its
+        carry-forwards dated start and end."""
+        return self._all(
+            "SELECT document_date, document_no, MAX(document_ref) AS document_ref, document_type, from_branch, "
+            "branch, MAX(material_name) AS material_name, material_unit, SUM(qty) AS quantity "
+            "FROM document_transactions WHERE material_code = %s AND ("
+            " (document_date >= %s AND document_date < %s AND ("
+            "  (branch = %s AND document_type IN ('ใบรับสินค้าตรง', 'ใบรับสินค้าจากโอนถ่าย', 'ใบรับสินค้าจากสั่งซื้อ'))"
+            "  OR (from_branch = %s AND document_type = 'เอกสารโอนย้ายสินค้า')))"
+            " OR (branch = %s AND document_type = 'ใบยกยอดสินค้า' AND document_date IN (%s, %s)))"
+            " GROUP BY document_date, document_no, document_type, from_branch, branch, material_unit"
+            " ORDER BY document_date, document_no",
+            (material_code, start, end, branch, branch, branch, start, end))
+
+    def material_waste(self, branch_code: str, material_code: str, start: date, end: date) -> list[dict]:
+        """Confirmed waste of one material of a branch in [start, end) per document and unit."""
+        return self._all(
+            "SELECT d.document_date, d.document_no, MAX(l.material_name) AS material_name, l.material_unit, "
+            "SUM(l.quantity) AS quantity FROM waste_lines l JOIN waste_documents d ON d.id = l.document_id "
+            "WHERE d.status = 'CONFIRMED' AND d.branch_code = %s AND l.material_code = %s "
+            "AND d.document_date >= %s AND d.document_date < %s "
+            "GROUP BY d.document_date, d.document_no, l.material_unit ORDER BY d.document_date, d.document_no",
+            (branch_code, material_code, start, end))
 
     def branch_opening(self, branch: str, day: date) -> list[dict]:
         """Carry-forward (ใบยกยอดสินค้า) lines of a branch dated `day`."""

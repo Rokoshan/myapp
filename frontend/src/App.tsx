@@ -12,6 +12,7 @@ import { IngredientAdminPage } from './features/ingredients/IngredientAdminPage'
 import { MaterialCostPage } from './features/materialCost/MaterialCostPage'
 import { OrderTemplatePage } from './features/orderTemplates/OrderTemplatePage'
 import { EquipmentRecordsPage } from './features/pnl/EquipmentRecordsPage'
+import { EndingMockupImportPage } from './features/pnl/EndingMockupImportPage'
 import { PnlReportPage } from './features/pnl/PnlReportPage'
 import { RecipeDetailPage } from './features/recipes/RecipeDetailPage'
 import { DisplayNamesPage } from './features/recipes/DisplayNamesPage'
@@ -86,6 +87,7 @@ const router = createBrowserRouter([
             { path: 'weekly-orders/missing-branches', element: <WeeklyOrderMissingBranchesPage /> },
             { path: 'order-templates', element: <OrderTemplatePage /> },
             { path: 'pnl-equipment', element: <EquipmentRecordsPage /> },
+            { path: 'ending-mockup-import', element: <EndingMockupImportPage /> },
             { path: 'document-edits', element: <DocumentEditsPage /> },
           ] },
           { path: '*', element: <NotFound /> },

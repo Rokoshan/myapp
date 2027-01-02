@@ -228,8 +228,8 @@ def build_report(year: int, branches: list[dict], lines: list[dict], sales: list
     sales: {branchkey, month, category (food/drink/dessert/service), amount} excluding VAT.
     stock: {branchkey, month, kind (open/pur/close), category (food/drink/dessert/supplies), amount};
     open/close are stock values (positive), month is the P&L month they belong to.
-    stock_dates: months (1-13, 13 = 1 Jan next year) that have a carry-forward with a value; a month whose
-    next carry-forward has a value gets "stock_close" in available.
+    stock_dates: months (1-13, 13 = 1 Jan next year) with a carry-forward or usable mockup value; a month
+    with a value for its closing stock gets "stock_close" in available.
     sales_last_day: last bill day of each month with POS sales.
     deductions: {branchkey, month, kind (tae/waste), category (food/drink/dessert/supplies), amount} costs
     (positive) moved out of COGS (supplies: out of exp_supplies) into exp_training / exp_waste.
@@ -247,6 +247,8 @@ def build_report(year: int, branches: list[dict], lines: list[dict], sales: list
     unknown_branches = set()
     active = defaultdict(set)
     no_petty_cash = defaultdict(set)
+    mockup_stock = defaultdict(lambda: defaultdict(set))
+    unpriced_stock = set()
 
     for row in sales:
         if row["branchkey"] not in by_key:
@@ -259,14 +261,22 @@ def build_report(year: int, branches: list[dict], lines: list[dict], sales: list
     for row in stock:
         if row["branchkey"] not in by_key:
             continue
+        source = row.get("source")
+        if source == "unpriced":
+            unpriced_stock.add((row["month"], row["branchkey"], row["kind"]))
+            if row["amount"] is None:
+                continue
         amount = Decimal(row["amount"] or 0)
         month = data[row["branchkey"]][row["month"]]
         if row["kind"] == "close":
             amount = -amount
         if row["category"] == "supplies":
-            month["exp_supplies"] += amount
+            account = "exp_supplies"
         else:
-            month[f"cogs_{row['kind']}_{row['category']}"] += amount
+            account = f"cogs_{row['kind']}_{row['category']}"
+        month[account] += amount
+        if source in ("mockup", "unpriced"):
+            mockup_stock[row["branchkey"]][row["month"]].add(account)
         active[row["month"]].add("stock")
 
     for row in deductions or ():
@@ -350,12 +360,21 @@ def build_report(year: int, branches: list[dict], lines: list[dict], sales: list
         issues["รายการรอยืนยันการลงบัญชี (ยังนับใน P&L)"].append(f"{group} {amount:,.2f} — {note}")
     for text, items in (notes or {}).items():
         issues[text].extend(items)
+    for month_no, key, kind in sorted(unpriced_stock, key=lambda entry: (entry[0], branch_sort_key(entry[1]), entry[2])):
+        branch = DISPLAY_NAMES.get(str(key), by_key[key]["name_en"])
+        label = "ต้นงวด" if kind == "open" else "ปลายงวด"
+        issues["ยอดสต็อกเบื้องต้นยังตีราคาไม่ครบ จึงรวมเฉพาะรายการที่มีต้นทุนใน P&L"].append(
+            f"{MONTHS[month_no - 1]} {branch} ({label})")
 
     result = {}
     for key, branch in by_key.items():
         months = {name: _totals(data[key][month_no]) for month_no, name in enumerate(MONTHS, start=1)}
         result[branch["key"]] = {"branchkey": key, "name_en": DISPLAY_NAMES.get(str(key), branch["name_en"]),
                                  "name_th": branch["name_th"], "months": months}
+        if key in mockup_stock:
+            result[branch["key"]]["mockup_stock"] = {
+                MONTHS[month_no - 1]: sorted(accounts) for month_no, accounts in mockup_stock[key].items()
+            }
     return {
         "year": year, "year_be": year + 543, "branches": result,
         "branch_order": [branch["key"] for branch in by_key.values()],

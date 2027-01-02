@@ -149,6 +149,7 @@
     table.pl tr.base td.pct { color: #2f7ebc; font-weight: 700; }
     .rownote { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; color: #4f7896; }
     td.al { background: #fff1e6 !important; color: #ad4e00 !important; font-weight: 700; }
+    table.pl td.mockup { box-shadow: inset 0 -3px 0 #8e5bb5; }
     td.click { cursor: pointer; text-decoration: underline dotted #bdb5aa; text-underline-offset: 3px; }
     td.click:hover { background: var(--soft) !important; }
     .toggle { border: 0; background: none; cursor: pointer; font: inherit; color: inherit; padding: 0; text-align: left; }
@@ -720,6 +721,14 @@
   }
   const baseFor = (key, v) => key === "food_cost_recipe" ? v.food_cost_recipe_base
     : key.startsWith("cogs") ? v.food_rev : v.revenue;
+  function mockupAffects(key, account) {
+    return key === "cogs" ? account.startsWith("cogs_") : key.startsWith("cogs_close_") && key === account;
+  }
+  function markMockup(td, details) {
+    if (!details) return;
+    td.classList.add("mockup");
+    td.title = [td.title, `ใช้ยอดสต็อกเบื้องต้น: ${details}`].filter(Boolean).join("\n");
+  }
   function alertFor(key, v) {
     if (!v.revenue) return "";
     if ((key === "cogs" || key === "cogs_vs_recipe") && v.food_rev && v.recipe_full) {
@@ -752,6 +761,10 @@
     }
     const cols = plColumns();
     const vals = cols.map(c => c.variance ? null : agg(d, c.branches, c.months));
+    const mockup = cols.map(c => c.variance ? [] : c.branches.flatMap(k => c.months.flatMap(m => {
+      const accounts = d.branches[k].mockup_stock?.[m];
+      return accounts ? [{ accounts, label: `${nameOf(k)} ${monthLabel(m)}` }] : [];
+    })));
     const head = document.createElement("thead");
     const hr = document.createElement("tr");
     hr.append(cell("th", "รายการ"));
@@ -790,10 +803,16 @@
       }
       cols.forEach((c, i) => {
         const alt = i % 2 ? " alt" : "";
+        const details = (c.variance ? [...mockup[0], ...mockup[1]] : mockup[i])
+          .filter(entry => entry.accounts.some(account => mockupAffects(r.key, account)))
+          .map(entry => entry.label).join(", ");
         if (c.variance) {
           const a = vals[0][r.key] || 0, b = vals[1][r.key] || 0, delta = b - a;
-          tr.append(cell("td", money(delta), "amt" + alt + (delta < 0 ? " neg" : "")),
-            cell("td", a ? pctText(delta / Math.abs(a) * 100) : "–", "pct" + alt));
+          const amt = cell("td", money(delta), "amt" + alt + (delta < 0 ? " neg" : ""));
+          const percent = cell("td", a ? pctText(delta / Math.abs(a) * 100) : "–", "pct" + alt);
+          markMockup(amt, details);
+          markMockup(percent, details);
+          tr.append(amt, percent);
           return;
         }
         const v = vals[i];
@@ -810,11 +829,13 @@
           td.title = (warn ? warn + "\n" : "") + "คลิกเพื่อดูรายการต้นทาง";
           td.onclick = () => drill(c.branches[0], c.months[0], r.key, r.label);
         }
+        markMockup(td, details);
         tr.append(td);
         if (state.pct) {
           const p = cell("td", r.key === "revenue" ? (v.revenue ? "100%" : "–")
             : r.t === "base" ? "" : pct(x, baseFor(r.key, v)), "pct" + alt + (warn ? " al" : ""));
           if (warn) p.title = warn;
+          markMockup(p, details);
           tr.append(p);
         }
       });

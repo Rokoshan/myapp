@@ -9,6 +9,7 @@ import { api } from '../../api/client'
 import { useUser } from '../../auth/sessionStore'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { formatDate, formatQuantity } from '../../lib/format'
+import { orderFromColors, orderFromLabels, orderFromOrder } from './orderFrom'
 
 const PATH = '/api/v1/stock-report'
 
@@ -104,15 +105,6 @@ const matches = (text: string, ...values: (string | null)[]) =>
 const unique = (values: string[]) => [...new Set(values)].sort((a, b) => a.localeCompare(b, 'th'))
 const countBy = <T,>(rows: T[], key: (row: T) => string) =>
   rows.reduce<Record<string, number>>((counts, row) => ({ ...counts, [key(row)]: (counts[key(row)] ?? 0) + 1 }), {})
-
-const orderFromLabels: Record<string, string> = {
-  ck: 'CK (ครัวกลาง)', store: 'Store', market: 'Market', weekly: 'Weekly', supplier: 'Supplier',
-  unresolved: 'ยังไม่ระบุแหล่งสั่ง', none: 'ไม่มีใน Order From',
-}
-const orderFromColors: Record<string, string> = {
-  ck: 'blue', store: 'cyan', market: 'green', weekly: 'purple', supplier: 'orange', unresolved: 'gold', none: 'default',
-}
-const orderFromOrder = Object.keys(orderFromLabels)
 
 function SettingsHint({ to, children }: { to: string; children: React.ReactNode }) {
   const user = useUser()

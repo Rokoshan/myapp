@@ -19,6 +19,7 @@ from app.services.recipe_costing import find_unit
 
 START_YEAR_MONTH = (2026, 12)
 TOLERANCE_PERCENT = Decimal(5)
+PERCENT_MIN_BASE = Decimal("0.0000005")
 
 CARRY_FORWARD = "ใบยกยอดสินค้า"
 RECEIPTS = {"ใบรับสินค้าตรง": "receive_direct", "ใบรับสินค้าจากโอนถ่าย": "receive_transfer",
@@ -98,10 +99,12 @@ class Reconciliation:
             actual = q["actual_closing"] if has_closing else Decimal(0)
             difference = actual - expected
             status = "UNRESOLVED" if not has_closing or item.issues else _status(expected, actual, tolerance)
+            # Recipe usage can leave residues like 1E-20; a percentage of them overflows the 6-decimal rounding.
+            percent = difference * 100 / abs(expected) if abs(expected) >= PERCENT_MIN_BASE else None
             rows.append({"material_code": code, "material_name": scope[code] or item.name,
                          "base_unit": self.base_unit(code), **q, "expected_closing": expected,
                          "actual_closing": actual, "difference": difference,
-                         "difference_percent": difference * 100 / abs(expected) if expected else None,
+                         "difference_percent": percent,
                          "status": status, "status_text": STATUS_TEXT[status], "issues": item.issues})
         outside = [{"material_code": item.code, "material_name": item.name, "base_unit": self.base_unit(item.code),
                     **{key: value for key, value in item.quantities.items() if value}, "issues": item.issues}

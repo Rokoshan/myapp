@@ -79,6 +79,138 @@ def test_repository_lines_include_petty_cash_workbook_lines():
     assert repo.lines(2026) == [petty]
 
 
+def test_equipment_unit_round_trip(monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+    from decimal import Decimal
+
+    from app.pnl_equipment_api import EquipmentBatch, EquipmentIn, _row
+    from app.repositories.pnl_equipment_repository import PnlEquipmentRepository
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("""CREATE TABLE pnl_equipment_lines (
+            id INTEGER PRIMARY KEY, branchkey TEXT, entry_date DATE, item_name TEXT, quantity NUMERIC,
+            unit TEXT, unit_price NUMERIC, total NUMERIC, has_vat INTEGER, note TEXT,
+            created_by TEXT, updated_by TEXT, created_at TEXT, updated_at TEXT
+        )""")
+
+        def execute(sql, params):
+            return db.execute(sql.replace("%s", "?"), tuple(str(v) if isinstance(v, (date, Decimal)) else v for v in params))
+
+        def execute_write(sql, params):
+            cursor = execute(sql, params)
+            return cursor.lastrowid, cursor.rowcount
+
+        repo = PnlEquipmentRepository(db)
+        monkeypatch.setattr(repo, "ensure_equipment_table", lambda: None)
+        monkeypatch.setattr(repo, "_execute", execute_write)
+        monkeypatch.setattr(repo, "_all", lambda sql, params: [dict(row) for row in execute(sql, params)])
+
+        head = {"branchkey": "7", "entry_date": date(2026, 12, 1)}
+        item = {"item_name": "แก้ว", "quantity": 2, "unit_price": 53.5, "total": 107, "has_vat": True}
+        batch = EquipmentBatch(**head, items=[{**item, "unit": "  ใบ  "}, item])
+        first_id, second_id = [repo.create_equipment(_row(batch, row), "admin") for row in batch.items]
+
+        def listed():
+            return {row["id"]: (row["unit"], row["net_amount"])
+                    for row in repo.list_equipment(date(2026, 12, 1), date(2027, 1, 1))}
+
+        assert listed() == {first_id: ("ใบ", 100), second_id: (None, 100)}
+        for value, expected in [("กล่อง", "กล่อง"), ("   ", None)]:
+            edit = EquipmentIn(**head, **item, unit=value)
+            assert repo.update_equipment(first_id, _row(edit, edit), "admin")
+            assert listed()[first_id] == (expected, 100)
+
+
+def test_ending_mockup_is_used_for_december_and_january_until_actual_exists(monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+
+    from app.repositories.ending_mockup_repository import CARRY_FORWARD, EndingMockupRepository
+    from app.repositories.pnl_report_repository import PnlReportRepository
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.create_function("MONTH", 1, lambda value: date.fromisoformat(value).month)
+        db.create_function("LEFT", 2, lambda value, n: value[:n] if value is not None else None)
+        db.executescript("""
+            CREATE TABLE shopinfo (branchkey TEXT, branch TEXT);
+            INSERT INTO shopinfo VALUES ('13', 'Icon'), ('7', 'Terminal');
+            CREATE TABLE ending_mockup_status (ending_date TEXT, branchkey TEXT, status TEXT);
+            INSERT INTO ending_mockup_status VALUES
+                ('2026-12-31', '13', 'mockup'), ('2026-12-31', '7', 'unpriced'),
+                ('2026-10-31', '13', 'unpriced');
+            CREATE TABLE ending_mockup_lines (
+                ending_date TEXT, branchkey TEXT, quantity NUMERIC, unit_cost NUMERIC, material_code TEXT
+            );
+            INSERT INTO ending_mockup_lines VALUES
+                ('2026-12-31', '13', 10, 30, 'FGCK01001'),
+                ('2026-12-31', '13', 4, 7, 'BVTE00001'),
+                ('2026-12-31', '7', 20, NULL, 'FGCK01001'),
+                ('2026-12-31', '7', 3, 5, 'FGCK01002'),
+                ('2026-12-31', '7', 4, NULL, 'BVTE00001'),
+                ('2026-10-31', '13', 8, NULL, 'FGCK01001');
+            CREATE TABLE document_transactions (
+                document_date TEXT, branch TEXT, document_type TEXT, from_branch TEXT,
+                material_code TEXT, qty NUMERIC, material_cost NUMERIC
+            );
+        """)
+        repo = PnlReportRepository(db)
+        monkeypatch.setattr(EndingMockupRepository, "ensure_tables", lambda _: None)
+
+        def query(sql, params):
+            sql = sql.replace("%s", "?").replace("DATE_ADD(m.ending_date, INTERVAL 1 DAY)",
+                                                  "date(m.ending_date, '+1 day')")
+            rows = [dict(row) for row in db.execute(sql, tuple(str(p) for p in params))]
+            for row in rows:
+                if "document_date" in row:
+                    row["document_date"] = date.fromisoformat(row["document_date"])
+            return rows
+
+        monkeypatch.setattr(repo, "_all", query)
+        branches = [{"branchkey": k, "key": k, "name_en": name, "name_th": name}
+                    for k, name in [("13", "Icon"), ("7", "Terminal")]]
+
+        def report(year):
+            stock, dates = repo.stock(year)
+            return build_report(year, branches, [], [], stock, dates)
+
+        december = report(2026)
+        icon = december["branches"]["13"]
+        assert icon["months"]["Dec"]["cogs_close_food"] == -300
+        assert icon["mockup_stock"] == {"Dec": ["cogs_close_drink", "cogs_close_food"]}
+        assert "stock_close" in december["available"]["Dec"]
+        assert "stock_close" not in december["available"]["Oct"]
+        terminal = december["branches"]["7"]
+        assert terminal["months"]["Dec"]["cogs_close_food"] == -15
+        assert terminal["months"]["Dec"]["cogs_close_drink"] == 0
+        assert terminal["mockup_stock"] == {"Dec": ["cogs_close_food"]}
+        assert any("ยอดสต็อกเบื้องต้นยังตีราคาไม่ครบ" in warning and "Dec" in warning
+                   for warning in december["warnings"])
+        january = report(2027)["branches"]
+        assert january["13"]["months"]["Jan"]["cogs_open_food"] == 300
+        assert january["13"]["mockup_stock"] == {"Jan": ["cogs_open_drink", "cogs_open_food"]}
+        assert january["7"]["months"]["Jan"]["cogs_open_food"] == 15
+        assert january["7"]["mockup_stock"] == {"Jan": ["cogs_open_food"]}
+
+        db.execute("INSERT INTO document_transactions VALUES (?, ?, ?, NULL, 'FGCK01001', ?, ?)",
+                   ("2027-01-01", "Icon", CARRY_FORWARD, 0, 5))
+        actual = report(2026)["branches"]["13"]
+        assert "mockup_stock" not in actual
+        assert actual["months"]["Dec"]["cogs_close_food"] == 0
+        assert actual["months"]["Dec"]["cogs_close_drink"] == 0
+
+        db.execute("INSERT INTO document_transactions VALUES (?, ?, ?, NULL, 'FGCK01001', ?, ?)",
+                   ("2027-01-01", "Terminal", CARRY_FORWARD, 2, 20))
+        revised = report(2027)
+        assert revised["branches"]["7"]["months"]["Jan"]["cogs_open_food"] == 40
+        assert "mockup_stock" not in revised["branches"]["7"]
+        assert not any("ยอดสต็อกเบื้องต้นยังตีราคาไม่ครบ" in warning for warning in revised["warnings"])
+
+
 def test_build_report_totals_allocation_and_bonus():
     branches = [{"branchkey": "7", "key": "Terminal", "name_en": "T21", "name_th": "อโศก"},
                 {"branchkey": "6", "key": "Mercury", "name_en": "MV", "name_th": "เมอคิวรี"}]

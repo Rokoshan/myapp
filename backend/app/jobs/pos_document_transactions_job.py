@@ -1,5 +1,8 @@
-"""Import all document groups for --month/--year (Gregorian, default: current).
+"""Import all document groups for --month/--year (Gregorian, together) or the month of the day before --date YYYY-MM-DD.
 
+Default month: the month of the day before the run date (Bangkok, app/jobs/job_period.py), so the
+03:00 cron run on the 1st re-imports the previous month (December on 1 January) and the new month
+starts on the 2nd.
 Every document detail page is opened (V2). Only the selected month is replaced,
 after all groups and documents succeed, in one transaction. Other months are
 retained. Documents edited on the admin page /document-edits (document_overrides)
@@ -21,6 +24,7 @@ import logging
 from datetime import date
 from time import perf_counter
 
+from app.jobs.job_period import add_period_arguments, job_period, parse_period_arguments
 from app.jobs.pnl_report_refresh import refresh_pnl_report
 from app.logging_config import configure_logging
 from app.services import update_document_prices
@@ -28,11 +32,13 @@ from app.services import update_document_prices
 logger = logging.getLogger("app.jobs.pos_document_transactions_job")
 
 
-async def main(headless: bool = True, month: int = None, year: int = None, max_concurrency: int = 10):
+async def main(headless: bool = True, month: int = None, year: int = None, max_concurrency: int = 10,
+               run_date: date | None = None):
     log_path = configure_logging(log_file="pos-document-transactions.log")
     started = perf_counter()
+    month, year = job_period(month, year, run_date)
     logger.info(
-        "POS document transactions job started month=%s year=%s concurrency=%d log_file=%s",
+        "POS document transactions job started month=%d year=%d concurrency=%d log_file=%s",
         month, year, max_concurrency, log_path,
     )
     scraper = None
@@ -61,21 +67,21 @@ async def main(headless: bool = True, month: int = None, year: int = None, max_c
     except Exception:
         logger.exception("POS price update failed elapsed_seconds=%.3f", perf_counter() - started)
         raise
-    today = date.today()
-    year, month = year or today.year, month or today.month
-    # The month's closing stock is the next month's opening stock (also January of the next year).
-    await asyncio.to_thread(refresh_pnl_report, [year, year + 1] if month == 12 else [year])
+    # A January carry-forward also replaces the previous year's December closing stock.
+    years = [year - 1, year] if month == 1 and year > 1 else [year]
+    if month == 12:
+        years.append(year + 1)
+    await asyncio.to_thread(refresh_pnl_report, years)
     logger.info("POS document transactions job completed elapsed_seconds=%.3f", perf_counter() - started)
 
 
 def cli(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Replace POS document transactions for one month.")
-    parser.add_argument('--month', type=int, choices=range(1, 13), help="Month (default: current month)")
-    parser.add_argument('--year', type=int, choices=range(1, 10000), metavar="YEAR", help="Gregorian year (default: current year)")
+    add_period_arguments(parser)
     parser.add_argument('--concurrency', type=int, choices=range(1, 51), metavar="N", default=10,
                         help="Document detail pages opened at once (1-50, default: 10)")
-    args = parser.parse_args(argv)
-    asyncio.run(main(month=args.month, year=args.year, max_concurrency=args.concurrency))
+    args = parse_period_arguments(parser, argv)
+    asyncio.run(main(month=args.month, year=args.year, max_concurrency=args.concurrency, run_date=args.run_date))
 
 if __name__ == '__main__':
     cli()

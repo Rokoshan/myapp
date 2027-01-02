@@ -13,12 +13,14 @@ INSERT IGNORE INTO branch_aliases (source, alias, branchkey) VALUES
 
 -- Restaurant equipment records (Records page, admin only) booked in exp_equipment before VAT.
 -- The API also creates this table on first use (app/repositories/pnl_equipment_repository.py).
+-- For existing installations without the unit column, apply migrate_pnl_equipment_unit.sql before deploying.
 CREATE TABLE IF NOT EXISTS pnl_equipment_lines (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   branchkey VARCHAR(10) NOT NULL,
   entry_date DATE NOT NULL,
   item_name VARCHAR(255) NOT NULL,
   quantity DECIMAL(12,3) NOT NULL,
+  unit VARCHAR(25) NULL,
   unit_price DECIMAL(14,2) NOT NULL,
   total DECIMAL(14,2) NOT NULL,
   has_vat TINYINT(1) NOT NULL DEFAULT 0,

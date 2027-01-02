@@ -13,7 +13,8 @@ GET /api/v1/stock-movement/stockonly-usage?year=&month=[&branch_key=][&group_by=
 GET /api/v1/stock-movement/reconcile?year=&month=[&branch_key=]
     branch stock reconciliation per material (app/services/stock_reconcile.py): opening carry-forward + receipts
     - transfers out - waste - sales and stock-only usage = expected closing, compared with the next month's
-    carry-forward. Quantities in the base unit and display_* in the display unit (Settings, else Order From).
+    carry-forward (else the branch's Ending Mockup snapshot, closing_source 'mockup'). Quantities in the base
+    unit and display_* in the display unit (Settings, else Order From).
     The portal report is app/stock_report_api.py.
 
 Usage is calculated on request from the published versions, so publishing a version changes the result for
@@ -37,7 +38,8 @@ from app.services import stock_insights
 from app.services.recipe_costing import find_unit
 from app.services.sales_usage import RecipeBook, compute
 from app.services.stock_reconcile import (
-    CARRY_FORWARD, QUANTITIES, RECEIPTS, STATUS_TEXT, TOLERANCE_PERCENT, Reconciliation, display_factor,
+    CARRY_FORWARD, QUANTITIES, RECEIPTS, STATUS_TEXT, TOLERANCE_PERCENT, TRANSFER_OUT, Reconciliation,
+    display_factor,
 )
 
 router = APIRouter(prefix="/api/v1/stock-movement", tags=["stock-movement"])
@@ -328,6 +330,122 @@ def stock_balance_branch(connection, year: int, month: int, branch_key: str) -> 
             "last_day": calendar[-1] if calendar else None, "cause_counts": counts, "rows": rows}
 
 
+def _daily_usage(repository: StockMovementRepository, rows: list[dict], end: date, code: str) -> list[dict]:
+    """Recipe usage of one material per bill date: day, base_unit, quantity, issues."""
+    by_day = defaultdict(list)
+    for row in rows:
+        by_day[row["bill_date"]].append(row)
+    if not by_day:
+        return []
+    book = RecipeBook(repository.branch_recipe_versions(end))
+    set_codes = repository.set_codes()
+    producers = {producer for producer, _ in book.producers}
+    ingredients = _ingredients().find_ingredients(producers) if producers else {}
+    result = []
+    for day in sorted(by_day):
+        materials, _ = compute(by_day[day], book, set_codes, ingredients)
+        result += [{**item, "day": day} for item in materials if item["material_code"] == code and item["quantity"]]
+    return result
+
+
+LEDGER_KINDS = {"ใบรับสินค้าตรง": 0, "ใบรับสินค้าจากโอนถ่าย": 0, "ใบรับสินค้าจากสั่งซื้อ": 0, TRANSFER_OUT: 1,
+                "Waste": 2, "ใช้จากการขาย": 3, "ใช้ stockonly": 4}
+
+
+def material_ledger_branch(connection, year: int, month: int, branch_key: str, material_code: str) -> dict:
+    """Movements of one material of a branch in the month, in the order they happened, with the running balance
+    in the base unit: opening carry-forward, receipts (+), transfers sent and confirmed waste per document (−),
+    and sales / stock-only recipe usage per day (−). The final balance is reconcile_branch's expected_closing."""
+    start, end = _month_range(year, month)
+    repository = StockMovementRepository(connection)
+    branch, name = _branch_shop(repository, branch_key)
+    ingredient = _ingredients().find_ingredients([material_code]).get(material_code)
+    base_unit = ((ingredient or {}).get("baseUnit") or "").strip() or None
+    documents = repository.material_documents(branch, material_code, start, end)
+    waste = repository.material_waste(branch_key, material_code, start, end)
+    sales = _daily_usage(repository, repository.daily_sales(start, end, branch_key), end, material_code)
+    stockonly = _daily_usage(repository, repository.daily_stockonly(start, end, branch_key), end, material_code)
+    material_name = next((row["material_name"] for row in (*documents, *waste, *sales, *stockonly)
+                          if row["material_name"]), None) or (ingredient or {}).get("name")
+
+    def to_base(unit: str | None, quantity) -> Decimal | None:
+        found = find_unit(ingredient, unit or "") if ingredient else None
+        return Decimal(quantity) * found[2] if found else None
+
+    opening, closing, closing_ok, has_closing, lines = Decimal(0), Decimal(0), True, False, []
+    for row in documents:
+        quantity = to_base(row["material_unit"], row["quantity"])
+        if row["document_type"] == CARRY_FORWARD:
+            if row["document_date"] == end:
+                has_closing = True
+                closing_ok = closing_ok and quantity is not None
+                closing += quantity or Decimal(0)
+            else:
+                opening += quantity or Decimal(0)
+                lines.append({"kind": "opening", "day": row["document_date"], "document_no": row["document_no"],
+                              "document_ref": None, "document_type": CARRY_FORWARD, "from_branch": None,
+                              "branch": branch, "to_branch": None, "unit": row["material_unit"],
+                              "unit_quantity": row["quantity"], "quantity": quantity})
+            continue
+        out = row["document_type"] == TRANSFER_OUT
+        lines.append({"kind": "out" if out else "in", "day": row["document_date"], "document_no": row["document_no"],
+                      "document_ref": row["document_ref"], "document_type": row["document_type"],
+                      "from_branch": None if out else row["from_branch"], "branch": branch,
+                      "to_branch": row["branch"] if out else None, "unit": row["material_unit"],
+                      "unit_quantity": row["quantity"] if not out else -row["quantity"],
+                      "quantity": None if quantity is None else (-quantity if out else quantity)})
+    for row in waste:
+        quantity = to_base(row["material_unit"], row["quantity"])
+        lines.append({"kind": "out", "day": row["document_date"], "document_no": row["document_no"],
+                      "document_ref": None, "document_type": "Waste", "from_branch": None, "branch": branch,
+                      "to_branch": None, "unit": row["material_unit"], "unit_quantity": -row["quantity"],
+                      "quantity": None if quantity is None else -quantity})
+    for label, items in (("ใช้จากการขาย", sales), ("ใช้ stockonly", stockonly)):
+        for item in items:
+            matches = (item["base_unit"] or "").strip() == base_unit
+            mismatch = None if matches else f"หน่วยฐานในสูตร {item['base_unit'] or '-'} ไม่ตรงกับ {base_unit or '-'}"
+            lines.append({"kind": "out", "day": item["day"], "document_no": None, "document_ref": None,
+                          "document_type": label, "from_branch": None, "branch": branch, "to_branch": None,
+                          "unit": item["base_unit"], "unit_quantity": -item["quantity"],
+                          "quantity": -item["quantity"] if matches else None,
+                          "issue": ", ".join(text for text in (item["issues"], mismatch) if text) or None})
+    closing_source = "actual" if has_closing else None
+    if not has_closing:
+        mockup = repository.mockup_closing(branch_key, end - timedelta(days=1))
+        if mockup is not None:
+            has_closing, closing_source = True, "mockup"
+            for row in mockup:
+                if row["material_code"] == material_code:
+                    quantity = to_base(row["material_unit"], row["quantity"])
+                    closing_ok = closing_ok and quantity is not None
+                    closing += quantity or Decimal(0)
+    lines.sort(key=lambda line: (line["kind"] != "opening", line["day"], LEDGER_KINDS.get(line["document_type"], 9),
+                                 line["document_no"] or ""))
+    balance, unconverted = Decimal(0), 0
+    for line in lines:
+        if line["quantity"] is None:
+            unconverted += 1
+            if not line.get("issue"):
+                line["issue"] = (f"แปลงหน่วย {line['unit'] or '-'} เป็นหน่วยฐานไม่ได้" if ingredient
+                                 else "ไม่พบวัตถุดิบใน Ingredient")
+        else:
+            balance += line["quantity"]
+        line.setdefault("issue", None)
+        line["balance"] = _round(balance)
+        line["quantity"] = _round(line["quantity"])
+    sources = WasteRepository(connection).order_sources([material_code])
+    override = repository.display_units().get(material_code)
+    unit = override["display_unit"] if override else (sources.get(material_code) or {}).get("material_unit")
+    factor = display_factor(ingredient, unit)
+    return {"year": year, "month": month, "branch_key": branch_key, "branch_name": name, "branch": branch,
+            "material_code": material_code, "material_name": material_name, "base_unit": base_unit,
+            "display_unit": unit if factor else None, "display_factor": factor,
+            "opening_date": start, "closing_date": end, "opening": _round(opening),
+            "expected_closing": _round(balance), "has_closing": has_closing, "closing_source": closing_source,
+            "actual_closing": _round(closing) if has_closing and closing_ok else None,
+            "unconverted_count": unconverted, "lines": lines}
+
+
 def reconcile_branch(connection, year: int, month: int, branch_key: str) -> dict:
     """Monthly reconciliation of one branch (see app/services/stock_reconcile.py), base and display units."""
     start, end = _month_range(year, month)
@@ -346,8 +464,8 @@ def reconcile_branch(connection, year: int, month: int, branch_key: str) -> dict
                                  for row in rows})
     ingredients = _ingredients().find_ingredients(codes) if codes else {}
     overrides = repository.display_units()
-    order_units = ({row["material_code"]: row["material_unit"]
-                    for row in WasteRepository(connection).order_materials(codes)} if codes else {})
+    sources = WasteRepository(connection).order_sources(codes)
+    order_units = {code: row["material_unit"] for code, row in sources.items()}
 
     work = Reconciliation(ingredients)
     has_closing = False
@@ -358,6 +476,14 @@ def reconcile_branch(connection, year: int, month: int, branch_key: str) -> dict
         else:
             component = RECEIPTS[row["document_type"]]
         work.add(component, row["material_code"], row["material_name"], row["material_unit"], row["quantity"])
+    closing_source = "actual" if has_closing else None
+    if not has_closing:
+        mockup = repository.mockup_closing(branch_key, end - timedelta(days=1))
+        if mockup is not None:
+            has_closing, closing_source = True, "mockup"
+            for row in mockup:
+                work.add("actual_closing", row["material_code"], row["material_name"], row["material_unit"],
+                         row["quantity"])
     for row in transfers:
         work.add("transfer_out", row["material_code"], row["material_name"], row["material_unit"], row["quantity"])
     for row in waste:
@@ -374,14 +500,16 @@ def reconcile_branch(connection, year: int, month: int, branch_key: str) -> dict
         factor = display_factor(ingredients.get(code), unit)
         row.update(display_unit=unit if factor else None, display_source="SETTING" if override else "ORDER_FROM",
                    display_factor=factor,
-                   display={key: _round(row[key] / factor) for key in QUANTITIES} if factor else None)
+                   display={key: _round(row[key] / factor) for key in QUANTITIES} if factor else None,
+                   order_from=(sources[code]["orderfrom"] or ORDER_FROM_UNRESOLVED) if code in sources
+                   else ORDER_FROM_MISSING)
         for key in QUANTITIES:
             row[key] = _round(row[key])
         row["difference_percent"] = _round(row["difference_percent"])
     missing = lambda products: [p for p in products if p["status"] in ("NO_RECIPE", "PARTIAL")]  # noqa: E731
     counts = {status: sum(1 for row in rows if row["status"] == status) for status in STATUS_TEXT}
     return {"year": year, "month": month, "branch_key": branch_key, "branch_name": shop["branch_thai"] or branch,
-            "opening_date": start, "closing_date": end, "has_closing": has_closing,
+            "opening_date": start, "closing_date": end, "has_closing": has_closing, "closing_source": closing_source,
             "template_dates": template_dates, "tolerance_percent": TOLERANCE_PERCENT,
             "status_counts": counts, "rows": rows, "outside_template": outside,
             "products_without_recipe": {"sales": missing(sales_products), "stockonly": missing(stockonly_products)}}
@@ -401,7 +529,8 @@ def reconcile(response: Response, year: Year, month: Month, branch_key: BranchKe
     result = []
     for report in reports:
         head = {"year": year, "month": month, "branch_key": report["branch_key"],
-                "branch_name": report["branch_name"], "has_closing": report["has_closing"]}
+                "branch_name": report["branch_name"], "has_closing": report["has_closing"],
+                "closing_source": report["closing_source"]}
         for row in report["rows"]:
             display = row.pop("display") or {}
             result.append({**head, **row, "issues": ", ".join(row["issues"]) or None,

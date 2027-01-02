@@ -10,7 +10,7 @@ from app.api import app
 from app.services import stock_insights
 from app.services.sales_usage import NO_UNIT, RecipeBook, compute
 from app.services.stock_reconcile import Reconciliation
-from app.stock_movement_api import sales_continuity_branch, stock_balance_branch
+from app.stock_movement_api import material_ledger_branch, reconcile_branch, sales_continuity_branch, stock_balance_branch
 
 
 def _line(code, quantity, factor="1", base="กรัม", yield_factor=None):
@@ -171,6 +171,97 @@ class ReconciliationTests(unittest.TestCase):
                          (Decimal(0), Decimal(-1000), "ไม่สามารถสรุปได้"))
 
 
+class ReconcileBranchTests(unittest.TestCase):
+    OPENING = {"document_type": "ใบยกยอดสินค้า", "is_closing": 0, "material_code": "RICE", "material_name": "ข้าว",
+               "material_unit": "ถุง", "quantity": Decimal(2)}
+
+    def _build(self, documents, mockup):
+        repo = MagicMock()
+        repo.shop.return_value = {"branchkey": "11", "branch": "Silom", "branch_thai": "สีลม"}
+        repo.template_materials.return_value = ({"RICE": "ข้าว"}, [])
+        repo.branch_documents.return_value = documents
+        repo.branch_transfers_out.return_value = repo.waste_materials.return_value = []
+        repo.display_units.return_value = {}
+        repo.mockup_closing.return_value = mockup
+        ingredients = MagicMock()
+        ingredients.find_ingredients.return_value = {"RICE": RICE}
+        waste = MagicMock()
+        waste.order_sources.return_value = {"RICE": {"material_unit": "ถุง", "orderfrom": "ck"}}
+        with patch("app.stock_movement_api.StockMovementRepository", return_value=repo), \
+                patch("app.stock_movement_api._compute_usage", return_value=([], [], None)), \
+                patch("app.stock_movement_api._ingredients", return_value=ingredients), \
+                patch("app.stock_movement_api.WasteRepository", return_value=waste):
+            return reconcile_branch(MagicMock(), 2026, 12, "11"), repo
+
+    def test_uses_mockup_ending_without_next_month_carry_forward(self):
+        mockup = [{"material_code": "RICE", "material_name": "ข้าว", "material_unit": "ถุง", "quantity": Decimal(2)}]
+        report, repo = self._build([self.OPENING], mockup)
+        repo.mockup_closing.assert_called_once_with("11", date(2026, 12, 31))
+        [row] = report["rows"]
+        self.assertEqual((report["has_closing"], report["closing_source"]), (True, "mockup"))
+        self.assertEqual((row["actual_closing"], row["status"], row["order_from"]), (Decimal(2000), "MATCH", "ck"))
+        self.assertEqual(row["display"]["actual_closing"], Decimal(2))
+
+        report, _ = self._build([self.OPENING], None)
+        self.assertEqual((report["has_closing"], report["closing_source"], report["rows"][0]["status"]),
+                         (False, None, "UNRESOLVED"))
+
+    def test_tiny_expected_residue_has_no_percent(self):
+        residue = {**self.OPENING, "material_unit": "กรัม", "quantity": Decimal("1E-20")}
+        mockup = [{"material_code": "RICE", "material_name": "ข้าว", "material_unit": "ถุง", "quantity": Decimal(2)}]
+        report, _ = self._build([residue], mockup)
+        [row] = report["rows"]
+        self.assertEqual((row["difference_percent"], row["status"]), (None, "OVER"))
+
+    def test_actual_carry_forward_wins_over_mockup(self):
+        closing = {**self.OPENING, "is_closing": 1, "quantity": Decimal(1)}
+        report, repo = self._build([self.OPENING, closing], [])
+        repo.mockup_closing.assert_not_called()
+        self.assertEqual((report["closing_source"], report["rows"][0]["actual_closing"]), ("actual", Decimal(1000)))
+
+
+class MaterialLedgerTests(unittest.TestCase):
+    def test_orders_movements_and_runs_the_balance_in_base_unit(self):
+        def doc(day, no, kind, unit, quantity, source=None, target="Silom"):
+            return {"document_date": day, "document_no": no, "document_ref": None, "document_type": kind,
+                    "from_branch": source, "branch": target, "material_name": "ข้าว", "material_unit": unit,
+                    "quantity": Decimal(quantity)}
+        repo = MagicMock()
+        repo.shop.return_value = {"branchkey": "11", "branch": "Silom", "branch_thai": "สีลม"}
+        repo.material_documents.return_value = [
+            doc(date(2026, 12, 1), "CF1", "ใบยกยอดสินค้า", "ถุง", 2),
+            doc(date(2026, 12, 2), "WT1", "เอกสารโอนย้ายสินค้า", "ถุง", "0.5", "Silom", "One Bangkok"),
+            doc(date(2026, 12, 2), "RT1", "ใบรับสินค้าจากโอนถ่าย", "ถุง", 1, "Terminal 21"),
+            doc(date(2026, 12, 3), "X1", "ใบรับสินค้าตรง", "ลัง", 1),
+            doc(date(2027, 1, 1), "CF2", "ใบยกยอดสินค้า", "กรัม", 1500),
+        ]
+        repo.material_waste.return_value = [{"document_date": date(2026, 12, 2), "document_no": "W1",
+                                             "material_name": "ข้าว", "material_unit": "กรัม", "quantity": Decimal(100)}]
+        repo.display_units.return_value = {}
+        ingredients = MagicMock()
+        ingredients.find_ingredients.return_value = {"RICE": RICE}
+        waste = MagicMock()
+        waste.order_sources.return_value = {"RICE": {"material_unit": "ถุง", "orderfrom": "ck"}}
+        sold = [{"day": date(2026, 12, 2), "material_code": "RICE", "material_name": "ข้าว", "base_unit": "กรัม",
+                 "quantity": Decimal(900), "issues": None}]
+        with patch("app.stock_movement_api.StockMovementRepository", return_value=repo), \
+                patch("app.stock_movement_api._daily_usage", side_effect=[sold, []]), \
+                patch("app.stock_movement_api._ingredients", return_value=ingredients), \
+                patch("app.stock_movement_api.WasteRepository", return_value=waste):
+            report = material_ledger_branch(MagicMock(), 2026, 12, "11", "RICE")
+        repo.material_documents.assert_called_once_with("Silom", "RICE", date(2026, 12, 1), date(2027, 1, 1))
+        lines = report["lines"]
+        self.assertEqual([(line["document_no"], line["quantity"], line["balance"]) for line in lines], [
+            ("CF1", Decimal(2000), Decimal(2000)), ("RT1", Decimal(1000), Decimal(3000)),
+            ("WT1", Decimal(-500), Decimal(2500)), ("W1", Decimal(-100), Decimal(2400)),
+            (None, Decimal(-900), Decimal(1500)), ("X1", None, Decimal(1500))])
+        self.assertEqual((lines[1]["from_branch"], lines[2]["to_branch"]), ("Terminal 21", "One Bangkok"))
+        self.assertEqual(lines[-1]["issue"], "แปลงหน่วย ลัง เป็นหน่วยฐานไม่ได้")
+        self.assertEqual((report["expected_closing"], report["actual_closing"], report["closing_source"],
+                          report["unconverted_count"], report["display_unit"]),
+                         (Decimal(1500), Decimal(1500), "actual", 1, "ถุง"))
+
+
 class StockReportApiTests(unittest.TestCase):
     def _get(self, url, user):
         client = TestClient(app)
@@ -206,6 +297,16 @@ class StockReportApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(build.call_args.args[1:], (2026, 12, "3"))
             reconcile.assert_not_called()
+
+    def test_material_ledger_checks_branch_and_passes_the_code(self):
+        user = {"admin": False, "username": "u", "stock_branches": ["3"]}
+        with patch("app.stock_report_api.material_ledger_branch", return_value={"lines": []}) as build:
+            response, _ = self._get("/api/v1/stock-report/material?year=2026&month=12&branch_key=10&material_code=A", user)
+            self.assertEqual(response.status_code, 403)
+            response, _ = self._get(
+                "/api/v1/stock-report/material?year=2026&month=12&branch_key=3&material_code=%20FGCK01014%20", user)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(build.call_args.args[1:], (2026, 12, "3", "FGCK01014"))
 
     def test_continuity_exclusions_save_names_from_catalog(self):
         repo = MagicMock()

@@ -6,7 +6,7 @@ import random
 import pandas as pd
 import re
 
-from playwright.async_api import async_playwright
+from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 import sys
 from pathlib import Path
 
@@ -144,17 +144,23 @@ class BaseScraper:
         
     async def init_browser(self):
         self.playwright = await async_playwright().start()
+        self.browser = await self._launch_browser(self.playwright)
+        self.context = await self._new_context(self.browser)
+        self.page = await self.context.new_page()
+
+    async def _launch_browser(self, playwright: Playwright) -> Browser:
         launch_args = [
             '--disable-blink-features=AutomationControlled',
             '--disable-dev-shm-usage',
             '--no-sandbox',
             '--disable-features=IsolateOrigins,site-per-process',
         ]
-        self.browser = await self.playwright.chromium.launch(
+        return await playwright.chromium.launch(
             headless=self.headless,
             args=launch_args,
         )
-        self.context = await self.browser.new_context(
+    async def _new_context(self, browser: Browser) -> BrowserContext:
+        context = await browser.new_context(
             viewport={'width': 1440, 'height': 900},
             screen={'width': 1440, 'height': 900},
             user_agent=(
@@ -166,14 +172,14 @@ class BaseScraper:
             timezone_id='Asia/Bangkok',
             ignore_https_errors=True,
         )
-        await self.context.add_init_script(
+        await context.add_init_script(
             """
             Object.defineProperty(navigator, 'webdriver', {
                 get: () => undefined,
             });
             """
         )
-        self.page = await self.context.new_page()
+        return context
 
     async def close(self):
         if self.page:
@@ -190,6 +196,18 @@ class BaseScraper:
         self.playwright = None
         
 class POSScraper(BaseScraper):   
+    ENDING_MOCKUP_BRANCHES = {
+        '7': 'http://zeed-terminal21.dynns.com',
+        '6': 'http://zeed-mercury.dynns.com',
+        '3': 'http://zeed-rama9.dynns.com',
+        '5': 'http://zeed-allseason.dynns.com',
+        '10': 'http://zeed-r3.dynns.com',
+        '11': 'http://zeed-silom.dynns.com',
+        '12': 'http://zeed-sdc.dynns.com',
+        '13': 'http://zeed-icon.dynns.com',
+        '14': 'http://zeed-one.dynns.com',
+    }
+
     def __init__(self, headless: bool = False, import_location: str = 'backoffice', fast_mode: bool = True):
         super().__init__(headless=headless)
         # Add any POSScraper-specific initialization here if needed
@@ -238,12 +256,20 @@ class POSScraper(BaseScraper):
             logger.warning("Debug HTML failed label=%s", safe_label, exc_info=True)
         
     #Use For logging into the POS system depending on the import location (backoffice or inventory)
-    async def login(self):
+    async def login(self, login_url: str | None = None):
         logger.info("POS login started location=%s headless=%s", self.import_location, self.headless)
         await self.init_browser()
         await self._enable_fast_mode()
-        
-        # Implement the login logic for the POS system here
+
+        if login_url:
+            await self._login_page(self.page, login_url, ending_mockup=True)
+        else:
+            default_url = self.backoffice_login_url if self.import_location == 'backoffice' else self.inventory_login_url
+            await self._login_page(self.page, default_url)
+        logger.info("POS login completed location=%s", self.import_location)
+        return self.page
+
+    async def _login_page(self, page: Page, login_url: str, *, ending_mockup: bool = False):
         username = os.getenv('POS_USERNAME')
         password = os.getenv('POS_PASSWORD')
         missing = [name for name, value in (
@@ -253,37 +279,23 @@ class POSScraper(BaseScraper):
         if missing:
             raise ValueError(f"Missing POS credentials: {', '.join(missing)}. Set them in {env_path} or as environment variables.")
 
-        if self.import_location == 'backoffice':
-            login_url = self.backoffice_login_url
-        else:
-            login_url = self.inventory_login_url
+        await page.goto(login_url)
+        await page.wait_for_load_state('networkidle')
         
-        await self.page.goto(login_url)
-        await self.page.wait_for_load_state('networkidle')
-        
-        await self.page.fill('input[name="txtUsr"], input[id="txtUsr"]', username)
-        await self.page.fill('input[name="txtPwd"], input[id="txtPwd"]', password)
-        await self.page.click('input[type="submit"]')
+        await page.fill('input[name="txtUsr"], input[id="txtUsr"]', username)
+        await page.fill('input[name="txtPwd"], input[id="txtPwd"]', password)
+        await page.click('input[type="submit"]')
         
         try:
-            # locating the logout element to ensure the page has loaded successfully
-            # in backoffice logout is inside a frame named "Menu"
-            if self.import_location == 'backoffice':
-                await self.page.frame_locator('[name="Menu"]').locator('#Text_LogoutParam').wait_for(
-                    state='visible',
-                    timeout=15000,
-                )
+            if ending_mockup:
+                ready = page.locator('button#btnCountStockHistory')
+            elif self.import_location == 'backoffice':
+                ready = page.frame_locator('[name="Menu"]').locator('#Text_LogoutParam')
             else:
-                await self.page.locator('#menu_hlLogOut').wait_for(
-                    state='visible',
-                    timeout=15000,
-                )
-                
+                ready = page.locator('#menu_hlLogOut')
+            await ready.wait_for(state='visible', timeout=15000)
         except PlaywrightTimeoutError as exc:
             raise RuntimeError('ไม่พบหน้าหลัง login ภายใน 15 วินาที') from exc
-        
-        logger.info("POS login completed location=%s", self.import_location)
-        return self.page
     
     async def import_update_sales(self, month: int = None, year: int = None, max_concurrency: int = 5,
                                   force: bool = False) -> pd.DataFrame:
@@ -2277,6 +2289,106 @@ class POSScraper(BaseScraper):
             raise RuntimeError("Stock-only request failed:\n" + "\n".join(failures))
         return imported
     
+    async def import_ending_mockup(
+        self, max_concurrency: int = 5, *, ending_date: date | None = None, branch_keys: set[str] | None = None,
+    ) -> tuple[dict[str, list[list[str | int]]], dict[str, str]]:
+        """Return (rows by branch, errors by branch) without writing to the database.
+
+        Branches use ENDING_MOCKUP_PORT; Rama 9 uses ENDING_MOCKUP_R9_PORT
+        (a port or its full POS origin). Each branch logs in in an isolated context.
+        Branches with only a history header are logged and return an empty list.
+        History is filtered from the period end through the end of the following month.
+        """
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
+
+        if ending_date is None:
+            today = datetime.now(ZoneInfo("Asia/Bangkok")).date()
+            ending_date = today.replace(day=1) - timedelta(days=1)
+        following_month = ending_date + timedelta(days=1)
+        if following_month.day != 1:
+            raise ValueError("ending_date must be the last day of the month")
+        last_day = calendar.monthrange(following_month.year, following_month.month)[1]
+        if branch_keys is not None and (unknown := branch_keys - self.ENDING_MOCKUP_BRANCHES.keys()):
+            raise ValueError(f"Unknown ending mockup branches: {', '.join(sorted(unknown))}")
+        branch_webs = {key: url for key, url in self.ENDING_MOCKUP_BRANCHES.items()
+                       if branch_keys is None or key in branch_keys}
+        if not branch_webs:
+            return {}, {}
+        sem = asyncio.Semaphore(max_concurrency)
+
+        async def import_data(browser: Browser, branch_key: str, branch_url: str) -> list[list[str | int]]:
+            async with sem:
+                port_setting = 'ENDING_MOCKUP_R9_PORT' if branch_key == '3' else 'ENDING_MOCKUP_PORT'
+                port = os.getenv(port_setting, '').strip()
+                if branch_key == '3' and port.startswith(('http://', 'https://')):
+                    origin = port.rstrip('/')
+                elif port.isascii() and port.isdecimal() and 0 < int(port) <= 65535:
+                    origin = f'{branch_url}:{port}'
+                else:
+                    raise ValueError(f'Missing or invalid {port_setting}')
+                template_url = f'{origin}/promiseinventory7/Inventory/MonthlyStock.aspx'
+
+                context = await self._new_context(browser)
+                try:
+                    if self.fast_mode:
+                        await context.route('**/*', self._route_for_speed)
+                    page = await context.new_page()
+                    await self._login_page(page, template_url, ending_mockup=True)
+
+                    await page.locator('button#btnCountStockHistory').click()
+                    date_table = page.locator('table.admintable')
+                    await date_table.locator('select#ddlYearFrom').select_option(str(ending_date.year))
+                    await date_table.locator('select#ddlMonthFrom').select_option(str(ending_date.month))
+                    await date_table.locator('select#ddlDateFrom').select_option(str(ending_date.day))
+                    await date_table.locator('select#ddlYearTo').select_option(str(following_month.year))
+                    await date_table.locator('select#ddlMonthTo').select_option(str(following_month.month))
+                    await date_table.locator('select#ddlDateTo').select_option(str(last_day))
+
+                    history_rows = page.locator('table#historyTable tbody tr')
+                    await history_rows.first.wait_for(state='attached')
+                    if await history_rows.count() == 1:
+                        logger.info("Ending mockup no history records branch=%s ending_date=%s", branch_key, ending_date)
+                        return []
+
+                    await history_rows.last.dblclick()
+                    await page.wait_for_selector('table#theGrid', timeout=10000)
+                    payload: list[list[str | int]] = await page.evaluate(r"""() => {
+                        const rows = Array.from(document.querySelectorAll('table#theGrid tbody tr'));
+                        return rows.slice(1).map(row => {
+                            const cells = row.querySelectorAll('td');
+                            return [1, 2, 6, 9].filter(i => i < cells.length).map(i => {
+                                const text = cells[i].innerText;
+                                return text === '\u00a0' ? 0 : text;
+                            });
+                        });
+                    }""")
+                    return payload
+                finally:
+                    await context.close()
+
+        async with async_playwright() as playwright:
+            browser = await self._launch_browser(playwright)
+            try:
+                results = await asyncio.gather(
+                    *(import_data(browser, key, url) for key, url in branch_webs.items()),
+                    return_exceptions=True,
+                )
+            finally:
+                await browser.close()
+
+        imported, failures = {}, {}
+        for branch_key, result in zip(branch_webs, results):
+            if isinstance(result, Exception):
+                logger.error("Ending mockup failed branch=%s", branch_key, exc_info=result)
+                failures[branch_key] = f"{type(result).__name__}: {result}"
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                imported[branch_key] = result
+                logger.info("Ending mockup completed branch=%s rows=%d", branch_key, len(result))
+        return imported, failures
+
     async def import_order_template(self, max_concurrency: int = 4, template_types: list[str] | None = None
                                     ) -> tuple[dict[str, list[dict]], dict[str, str]]:
         """Scrape the POS order templates (all, or only `template_types`).
@@ -2310,7 +2422,6 @@ class POSScraper(BaseScraper):
         
         sem = asyncio.Semaphore(max_concurrency)
         async def import_template(template_type, sem):
-            
             async with sem:
                 mapping = ORDER_TEMPLATE_MAPPING.get(template_type)
                 if not mapping:
@@ -2380,3 +2491,11 @@ class POSScraper(BaseScraper):
             else:
                 templates[template_type] = result
         return templates, failures
+
+if __name__ == "__main__":
+    imported, failures = asyncio.run(POSScraper().import_ending_mockup())
+    for branch_key, rows in imported.items():
+        for row in rows:
+            print(branch_key, row)
+    if failures:
+        sys.exit(1)

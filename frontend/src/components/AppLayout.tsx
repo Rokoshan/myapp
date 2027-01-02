@@ -44,6 +44,7 @@ export function AppLayout() {
     : pathname.startsWith('/stock-continuity-exclusions') ? '/stock-continuity-exclusions'
     : pathname.startsWith('/users') ? '/users'
     : pathname.startsWith('/pnl-equipment') ? '/pnl-equipment'
+    : pathname.startsWith('/ending-mockup-import') ? '/ending-mockup-import'
     : pathname.startsWith('/document-edits') ? '/document-edits'
     : pathname.startsWith('/pnl') ? '/pnl'
     : pathname.startsWith('/ingredients') ? '/ingredients' : '/'
@@ -80,6 +81,7 @@ export function AppLayout() {
       link('/order-templates', 'Order From'),
       link('/stock-display-units', 'Stock Display Unit'),
       link('/stock-continuity-exclusions', 'Sales Continuity'),
+      link('/ending-mockup-import', 'Ending Mockup Import'),
     ]),
     ...(user?.admin ? [link('/users', 'Users')] : []),
   ]

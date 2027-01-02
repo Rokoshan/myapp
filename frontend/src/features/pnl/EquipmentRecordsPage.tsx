@@ -13,6 +13,7 @@ import { formatDate, formatMoney } from '../../lib/format'
 
 const PATH = '/api/v1/pnl-equipment'
 const VAT = 1.07
+const UNIT_MAX_LENGTH = 25
 
 interface Branch {
   branchkey: string
@@ -24,6 +25,7 @@ interface EquipmentRow {
   entry_date: string
   item_name: string
   quantity: string
+  unit: string | null
   unit_price: string
   total: string
   has_vat: number | boolean
@@ -36,6 +38,7 @@ interface Draft {
   key: number
   item_name: string
   quantity: number | null
+  unit: string
   unit_price: number | null
   total: number | null
   has_vat: boolean
@@ -50,7 +53,9 @@ const round2 = (value: number) => Math.round(value * 100) / 100
 const net = (total: number | null, hasVat: boolean) => (total == null ? null : round2(hasVat ? total / VAT : total))
 const money = (value: number | null) => formatMoney(value == null ? null : value.toFixed(2))
 let nextKey = 1
-const emptyDraft = (): Draft => ({ key: nextKey++, item_name: '', quantity: 1, unit_price: null, total: null, has_vat: true })
+const emptyDraft = (): Draft => ({
+  key: nextKey++, item_name: '', quantity: 1, unit: '', unit_price: null, total: null, has_vat: true,
+})
 const complete = (row: Draft) => row.item_name.trim() && row.quantity && row.quantity > 0 && row.total != null
 
 // Price or quantity changes recompute the total; the total stays editable for receipts with rounding.
@@ -64,7 +69,7 @@ function withChange<T extends Draft>(row: T, change: Partial<Draft>): T {
 
 function itemPayload(row: Draft) {
   return {
-    item_name: row.item_name.trim(), quantity: row.quantity, unit_price: row.unit_price ?? 0,
+    item_name: row.item_name.trim(), quantity: row.quantity, unit: row.unit.trim() || null, unit_price: row.unit_price ?? 0,
     total: row.total, has_vat: row.has_vat,
   }
 }
@@ -123,7 +128,7 @@ export function EquipmentRecordsPage() {
   })
 
   const ready = drafts.filter(complete)
-  const incomplete = drafts.some((row) => !complete(row) && (row.item_name.trim() || row.total != null))
+  const incomplete = drafts.some((row) => !complete(row) && (row.item_name.trim() || row.unit.trim() || row.total != null))
   const draftTotal = ready.reduce((sum, row) => sum + (row.total ?? 0), 0)
   const draftNet = ready.reduce((sum, row) => sum + (net(row.total, row.has_vat) ?? 0), 0)
   const setDraft = (key: number, change: Partial<Draft>) =>
@@ -147,13 +152,16 @@ export function EquipmentRecordsPage() {
             <DatePicker aria-label="วันที่" value={entryDate} format="DD/MM/YYYY" allowClear={false}
               onChange={(value) => value && setEntryDate(value)} />
           </Flex>
-          <Table<Draft> rowKey="key" size="small" pagination={false} dataSource={drafts} columns={[
+          <Table<Draft> rowKey="key" size="small" pagination={false} scroll={{ x: 1050 }} dataSource={drafts} columns={[
             { title: 'ชื่อรายการ', key: 'name', render: (_, row) => (
               <Input value={row.item_name} maxLength={255} aria-label="ชื่อรายการ" placeholder="เช่น แก้วน้ำ, จาน"
                 onChange={(e) => setDraft(row.key, { item_name: e.target.value })} />) },
             { title: 'จำนวน', key: 'qty', width: 110, render: (_, row) => (
               <InputNumber value={row.quantity} min={0} step={1} precision={3} aria-label="จำนวน" style={{ width: '100%' }}
                 onChange={(value) => setDraft(row.key, { quantity: value })} />) },
+            { title: 'หน่วย', key: 'unit', width: 120, render: (_, row) => (
+              <Input value={row.unit} maxLength={UNIT_MAX_LENGTH} aria-label="หน่วย" placeholder="เช่น ชิ้น"
+                onChange={(e) => setDraft(row.key, { unit: e.target.value })} />) },
             { title: 'ราคาต่อหน่วย', key: 'price', width: 140, render: (_, row) => (
               <InputNumber value={row.unit_price} min={0} precision={2} aria-label="ราคาต่อหน่วย" style={{ width: '100%' }}
                 onChange={(value) => setDraft(row.key, { unit_price: value })} />) },
@@ -190,14 +198,15 @@ export function EquipmentRecordsPage() {
         </Flex>}>
         {query.error && <ErrorAlert error={query.error} />}
         <Table<EquipmentRow> rowKey="id" size="small" loading={query.isLoading} dataSource={items}
+          scroll={{ x: 1110 }}
           pagination={{ defaultPageSize: 50, showSizeChanger: true }}
           summary={() => items.length ? (
             <Table.Summary.Row>
-              <Table.Summary.Cell index={0} colSpan={5}><b>รวมทั้งเดือน</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={5} align="right"><b>{money(monthTotal)}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={6} />
-              <Table.Summary.Cell index={7} align="right"><b>{money(monthNet)}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={8} colSpan={2} />
+              <Table.Summary.Cell index={0} colSpan={6}><b>รวมทั้งเดือน</b></Table.Summary.Cell>
+              <Table.Summary.Cell index={6} align="right"><b>{money(monthTotal)}</b></Table.Summary.Cell>
+              <Table.Summary.Cell index={7} />
+              <Table.Summary.Cell index={8} align="right"><b>{money(monthNet)}</b></Table.Summary.Cell>
+              <Table.Summary.Cell index={9} colSpan={2} />
             </Table.Summary.Row>
           ) : null}
           columns={[
@@ -205,6 +214,7 @@ export function EquipmentRecordsPage() {
             { title: 'สาขา', dataIndex: 'branchkey', width: 160, render: branchName },
             { title: 'รายการ', dataIndex: 'item_name' },
             { title: 'จำนวน', dataIndex: 'quantity', width: 90, align: 'right', render: (v: string) => Number(v).toLocaleString() },
+            { title: 'หน่วย', dataIndex: 'unit', width: 100, render: (value: string | null) => value ?? '-' },
             { title: 'ราคาต่อหน่วย', dataIndex: 'unit_price', width: 120, align: 'right', render: formatMoney },
             { title: 'ยอดรวม', dataIndex: 'total', width: 120, align: 'right', render: formatMoney },
             { title: 'VAT', dataIndex: 'has_vat', width: 80, align: 'center',
@@ -215,7 +225,7 @@ export function EquipmentRecordsPage() {
               <Space size={0}>
                 <Button type="text" icon={<EditOutlined />} aria-label="แก้ไข" onClick={() => setEditing({
                   key: 0, id: row.id, branchkey: row.branchkey, entry_date: dayjs(row.entry_date), item_name: row.item_name,
-                  quantity: Number(row.quantity), unit_price: Number(row.unit_price), total: Number(row.total),
+                  quantity: Number(row.quantity), unit: row.unit ?? '', unit_price: Number(row.unit_price), total: Number(row.total),
                   has_vat: !!row.has_vat,
                 })} />
                 <Popconfirm title="ลบรายการนี้?" okText="ลบ" cancelText="ยกเลิก" onConfirm={() => remove.mutate(row.id)}>
@@ -238,6 +248,8 @@ export function EquipmentRecordsPage() {
               allowClear={false} onChange={(value) => value && setEditing({ ...editing, entry_date: value })} />
             <Input value={editing.item_name} maxLength={255} aria-label="ชื่อรายการ"
               onChange={(e) => setEditing(withChange(editing, { item_name: e.target.value }))} />
+            <Input value={editing.unit} maxLength={UNIT_MAX_LENGTH} aria-label="หน่วย" addonBefore="หน่วย" placeholder="เช่น ชิ้น"
+              onChange={(e) => setEditing(withChange(editing, { unit: e.target.value }))} />
             <Flex gap="small">
               <InputNumber addonBefore="จำนวน" value={editing.quantity} min={0} precision={3}
                 onChange={(value) => setEditing(withChange(editing, { quantity: value }))} />

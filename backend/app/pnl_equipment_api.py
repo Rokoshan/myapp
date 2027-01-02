@@ -1,5 +1,5 @@
 """Restaurant equipment records for the branch P&L (portal admin only): items bought outside the purchasing
-system, entered per branch and date with name, quantity, price, total and whether the total includes VAT.
+system, entered per branch and date with name, quantity, optional unit, price, total and whether the total includes VAT.
 The P&L books them in exp_equipment before VAT (total / 1.07 for rows with VAT).
 
 GET    /api/v1/pnl-equipment?year=&month=[&branchkey=]   rows of the month and the selling branches
@@ -36,6 +36,7 @@ RowId = Annotated[int, Path(ge=1)]
 class EquipmentItem(BaseModel):
     item_name: Text
     quantity: Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=3)]
+    unit: Annotated[str, StringConstraints(strip_whitespace=True, max_length=25)] | None = None
     unit_price: Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
     total: Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
     has_vat: bool = False
@@ -66,7 +67,8 @@ def _check_branch(branchkey: str, connection) -> None:
 
 
 def _row(head: EquipmentHead, item: EquipmentItem) -> dict:
-    return {"branchkey": head.branchkey, "entry_date": head.entry_date, **item.model_dump(), "note": item.note or None}
+    return {"branchkey": head.branchkey, "entry_date": head.entry_date, **item.model_dump(),
+            "unit": item.unit or None, "note": item.note or None}
 
 
 @router.get("")

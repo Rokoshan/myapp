@@ -1,12 +1,12 @@
 """MySQL queries for the branch P&L report (app/services/pnl_report.py)."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from app.repositories import sales_summary
+from app.repositories.ending_mockup_repository import CARRY_FORWARD, EndingMockupRepository
 from app.repositories.pnl_equipment_repository import NET_SQL as EQUIPMENT_NET_SQL, PnlEquipmentRepository
 from app.services.pnl_report import EQUIPMENT_GROUP
 
-CARRY_FORWARD = "ใบยกยอดสินค้า"
 CENTRAL_KITCHEN = "Central Kitchen"
 WASTE_CONFIRMED = "CONFIRMED"
 # Category of a material code; must match app.services.pnl_report.stock_category.
@@ -166,19 +166,34 @@ class PnlReportRepository(PnlEquipmentRepository):
         months (1-13; 13 = 1 Jan next year) whose carry-forward has a value. Receipts are direct and purchase
         receipts of the branch plus transfers received (from the central kitchen or another branch), less
         transfers sent to other branches (เอกสารโอนย้ายสินค้า of the sending branch, as a negative receipt)."""
+        EndingMockupRepository(self.connection).ensure_tables()
         days = [date(year, m, 1) for m in range(1, 13)] + [date(year + 1, 1, 1)]
         marks = ", ".join(["%s"] * len(days))
         carry = self._all(
             f"SELECT s.branchkey, d.document_date, {STOCK_CATEGORY_SQL.format(column="d.material_code")} AS category, "
-            "SUM(d.qty * COALESCE(d.material_cost, 0)) AS amount FROM document_transactions d "
+            "SUM(d.qty * COALESCE(d.material_cost, 0)) AS amount, 'actual' AS source FROM document_transactions d "
             "JOIN shopinfo s ON s.branch = d.branch "
             f"WHERE d.document_type = %s AND d.document_date IN ({marks}) AND d.branch <> %s "
-            "GROUP BY s.branchkey, d.document_date, category", (CARRY_FORWARD, *days, CENTRAL_KITCHEN))
+            "GROUP BY s.branchkey, d.document_date, category "
+            "UNION ALL "
+            "SELECT m.branchkey, DATE_ADD(m.ending_date, INTERVAL 1 DAY) AS document_date, "
+            f"{STOCK_CATEGORY_SQL.format(column='l.material_code')} AS category, "
+            "SUM(l.quantity * l.unit_cost) AS amount, m.status AS source "
+            "FROM ending_mockup_status m JOIN shopinfo s ON s.branchkey = m.branchkey "
+            "LEFT JOIN ending_mockup_lines l ON l.ending_date = m.ending_date AND l.branchkey = m.branchkey "
+            "WHERE m.ending_date BETWEEN %s AND %s AND m.status IN ('mockup', 'unpriced') "
+            "AND NOT EXISTS (SELECT 1 FROM document_transactions d WHERE d.branch = s.branch "
+            "AND d.document_type = %s AND d.document_date = DATE_ADD(m.ending_date, INTERVAL 1 DAY)) "
+            "GROUP BY m.branchkey, m.ending_date, category, m.status",
+            (CARRY_FORWARD, *days, CENTRAL_KITCHEN, days[0] - timedelta(days=1),
+             days[-1] - timedelta(days=1), CARRY_FORWARD))
         rows, dates = [], set()
         for row in carry:
             day = row["document_date"]
             index = 13 if day.year > year else day.month
-            if row["amount"]:
+            source, amount = row["source"], row["amount"]
+            if (source == "mockup" or (source == "unpriced" and amount is not None)
+                    or (source == "actual" and amount)):
                 dates.add(index)
             if index <= 12:
                 rows.append({**row, "month": index, "kind": "open"})

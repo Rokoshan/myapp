@@ -8,6 +8,8 @@ import { useMemo, useState } from 'react'
 import { api } from '../../api/client'
 import { ErrorAlert } from '../../components/ErrorAlert'
 import { formatDate, formatQuantity } from '../../lib/format'
+import { orderFromColors, orderFromLabels, orderFromOrder } from './orderFrom'
+import { MaterialLedgerModal } from './MaterialLedgerModal'
 import { BalanceTab, ContinuityTab, type UnitMode } from './StockInsightTabs'
 
 dayjs.extend(buddhistEra)
@@ -36,6 +38,7 @@ interface StockRow extends Record<Quantity, string> {
   display_unit: string | null
   display_source: 'SETTING' | 'ORDER_FROM'
   display: Record<Quantity, string> | null
+  order_from: string
 }
 interface OutsideRow extends Partial<Record<Quantity, string>> {
   material_code: string
@@ -54,6 +57,7 @@ interface StockReport {
   opening_date: string
   closing_date: string
   has_closing: boolean
+  closing_source: 'actual' | 'mockup' | null
   template_dates: string[]
   tolerance_percent: string
   status_counts: Record<Status, number>
@@ -68,6 +72,7 @@ const statusTag: Record<Status, { text: string; color: string }> = {
   SHORT: { text: 'ขาด', color: 'red' },
   UNRESOLVED: { text: 'ไม่สามารถสรุปได้', color: 'default' },
 }
+const statusOrder = Object.keys(statusTag) as Status[]
 const inflows: [Quantity, string][] = [
   ['opening', 'ยกยอดต้นเดือน'], ['receive_direct', 'รับสินค้าตรง'],
   ['receive_transfer', 'รับจากโอนถ่าย'], ['receive_purchase', 'รับจากสั่งซื้อ'],
@@ -89,7 +94,9 @@ export function StockMovementPage() {
   const [mode, setMode] = useState<UnitMode>('display')
   const [status, setStatus] = useState<Status | 'ALL'>('ALL')
   const [search, setSearch] = useState('')
+  const [sources, setSources] = useState<string[]>([])
   const [tab, setTab] = useState<Tab>('reconcile')
+  const [ledgerCode, setLedgerCode] = useState<string>()
 
   const branches = useQuery({ queryKey: ['stock-report', 'branches'], queryFn: () => api.get<Branch[]>(`${PATH}/branches`) })
   const branchKey = branch ?? branches.data?.[0]?.code
@@ -99,14 +106,23 @@ export function StockMovementPage() {
     enabled: !!branchKey,
   })
 
-  const rows = useMemo(() => {
+  const sourceCounts = useMemo(() => (report.data?.rows ?? []).reduce<Record<string, number>>(
+    (counts, row) => ({ ...counts, [row.order_from]: (counts[row.order_from] ?? 0) + 1 }), {}), [report.data])
+  const scoped = useMemo(() => {
     const text = search.trim().toLowerCase()
-    return (report.data?.rows ?? []).filter((row) => (status === 'ALL' || row.status === status)
+    return (report.data?.rows ?? []).filter((row) => (!sources.length || sources.includes(row.order_from))
       && (!text || row.material_code.toLowerCase().includes(text) || (row.material_name ?? '').toLowerCase().includes(text)))
-  }, [report.data, status, search])
+  }, [report.data, sources, search])
+  const statusCounts = useMemo(() => scoped.reduce<Partial<Record<Status, number>>>(
+    (counts, row) => ({ ...counts, [row.status]: (counts[row.status] ?? 0) + 1 }), {}), [scoped])
+  const rows = useMemo(() => scoped.filter((row) => status === 'ALL' || row.status === status), [scoped, status])
 
+  const byText = (a: string | null, b: string | null) => (a ?? '').localeCompare(b ?? '', 'th')
+  const byNumber = (a: string | null, b: string | null) =>
+    (a == null ? -Infinity : Number(a)) - (b == null ? -Infinity : Number(b))
   const quantityColumn = ([key, title]: [Quantity, string], strong = false): ColumnsType<StockRow>[number] => ({
     title, key, align: 'right', width: 110,
+    sorter: (a, b) => byNumber(valueOf(a, key, mode), valueOf(b, key, mode)),
     render: (_, row) => {
       const value = valueOf(row, key, mode)
       const negative = key === 'difference' && Number(value) < 0
@@ -114,8 +130,12 @@ export function StockMovementPage() {
     },
   })
   const columns: ColumnsType<StockRow> = [
-    { title: 'รหัส', dataIndex: 'material_code', fixed: 'left', width: 110 },
-    { title: 'วัตถุดิบ', dataIndex: 'material_name', fixed: 'left', width: 200 },
+    { title: 'รหัส', dataIndex: 'material_code', fixed: 'left', width: 110, sorter: (a, b) => byText(a.material_code, b.material_code),
+      render: (value: string) => <Typography.Link onClick={() => setLedgerCode(value)}>{value}</Typography.Link> },
+    { title: 'วัตถุดิบ', dataIndex: 'material_name', fixed: 'left', width: 200, sorter: (a, b) => byText(a.material_name, b.material_name) },
+    { title: 'Order From', dataIndex: 'order_from', width: 130,
+      sorter: (a, b) => orderFromOrder.indexOf(a.order_from) - orderFromOrder.indexOf(b.order_from),
+      render: (value: string) => <Tag color={orderFromColors[value]}>{orderFromLabels[value] ?? value}</Tag> },
     { title: 'หน่วย', key: 'unit', width: 90, render: (_, row) => (
       <Space size={4}>
         {unitOf(row, mode) ?? '-'}
@@ -127,9 +147,11 @@ export function StockMovementPage() {
     { title: 'สรุป', children: [
       ...results.map((item) => quantityColumn(item, true)),
       { title: '%', dataIndex: 'difference_percent', align: 'right', width: 80,
+        sorter: (a, b) => byNumber(a.difference_percent, b.difference_percent),
         render: (value: string | null) => (value == null ? '-' : `${Number(value).toFixed(2)}%`) },
     ] },
     { title: 'สถานะ', dataIndex: 'status', width: 130, fixed: 'right',
+      sorter: (a, b) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status),
       render: (value: Status) => <Tag color={statusTag[value].color}>{statusTag[value].text}</Tag> },
     { title: 'หมายเหตุ', dataIndex: 'issues', width: 240,
       render: (issues: string[]) => issues.map((text) => <div key={text}><Typography.Text type="warning">{text}</Typography.Text></div>) },
@@ -156,21 +178,33 @@ export function StockMovementPage() {
               {data.branch_name} · {formatDate(data.opening_date)} – {formatDate(data.closing_date)} ·
               Template {data.template_dates.map(formatDate).join(', ') || '-'} · ยอมรับผลต่าง ±{formatQuantity(data.tolerance_percent)}%
             </Typography.Text>
+            <Select mode="multiple" allowClear placeholder="แหล่งสั่ง Order From (ทั้งหมด)" style={{ minWidth: 300, maxWidth: 600 }}
+              value={sources} onChange={setSources} aria-label="แหล่งสั่ง Order From"
+              options={Object.keys(sourceCounts).sort((a, b) => orderFromOrder.indexOf(a) - orderFromOrder.indexOf(b))
+                .map((value) => ({ value, label: `${orderFromLabels[value] ?? value} (${sourceCounts[value]})` }))} />
             <Segmented<Status | 'ALL'> value={status} onChange={setStatus} options={[
-              { value: 'ALL', label: `ทั้งหมด (${data.rows.length})` },
-              ...(Object.keys(statusTag) as Status[]).map((key) => ({ value: key, label: `${statusTag[key].text} (${data.status_counts[key] ?? 0})` })),
+              { value: 'ALL', label: `ทั้งหมด (${scoped.length})` },
+              ...statusOrder.map((key) => ({ value: key, label: `${statusTag[key].text} (${statusCounts[key] ?? 0})` })),
             ]} />
           </>
         )}
         <Table<StockRow> rowKey="material_code" size="small" bordered loading={report.isFetching} dataSource={rows}
-          columns={columns} scroll={{ x: 2000 }} pagination={{ defaultPageSize: 50, showSizeChanger: true }}
+          title={data?.closing_source === 'mockup' ? () => (
+            <Flex justify="end">
+              <Tooltip title={`ยังไม่มีใบยกยอดสินค้าวันที่ ${formatDate(data.closing_date)} ยกยอดเดือนถัดไปจึงใช้ยอดนับสต็อกเบื้องต้น`}>
+                <Tag color="purple" style={{ marginInlineEnd: 0 }}>Mock Up Ending</Tag>
+              </Tooltip>
+            </Flex>
+          ) : undefined}
+          columns={columns} scroll={{ x: 2130 }} sticky={{ offsetHeader: 0 }} pagination={{ defaultPageSize: 50, showSizeChanger: true }}
           locale={{ emptyText: <Empty description={branchKey ? 'ไม่มีข้อมูล' : 'เลือกสาขา'} /> }} />
         {data && (
           <Collapse items={[
             { key: 'outside', label: `วัตถุดิบที่เคลื่อนไหวแต่ไม่อยู่ใน Template (${data.outside_template.length})`, children: (
               <Table<OutsideRow> rowKey="material_code" size="small" dataSource={data.outside_template} pagination={false}
                 scroll={{ x: 1400 }} columns={[
-                  { title: 'รหัส', dataIndex: 'material_code', width: 110 },
+                  { title: 'รหัส', dataIndex: 'material_code', width: 110,
+                    render: (value: string) => <Typography.Link onClick={() => setLedgerCode(value)}>{value}</Typography.Link> },
                   { title: 'วัตถุดิบ', dataIndex: 'material_name', width: 200 },
                   { title: 'หน่วยฐาน', dataIndex: 'base_unit', width: 90 },
                   ...[...inflows, ...outflows, results[1]].map(([key, title]) => ({
@@ -218,6 +252,11 @@ export function StockMovementPage() {
         { key: 'balance', label: 'ขายเกินยอดคงเหลือ',
           children: <BalanceTab year={month.year()} month={month.month() + 1} branchKey={branchKey} search={search} mode={mode} /> },
       ]} />
+      {ledgerCode && (
+        <MaterialLedgerModal key={`${ledgerCode}-${branchKey}-${month.format('YYYY-MM')}`} year={month.year()}
+          month={month.month() + 1} branchKey={branchKey} materialCode={ledgerCode} mode={mode}
+          onClose={() => setLedgerCode(undefined)} />
+      )}
     </Space>
   )
 }
